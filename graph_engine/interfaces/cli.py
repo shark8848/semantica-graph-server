@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from typing import Any, Optional
 
@@ -57,7 +58,7 @@ def _main(
 
 @app.command()
 def serve(
-    kind: str = typer.Argument(..., help="http | grpc | mcp | worker"),
+    kind: str = typer.Argument(..., help="http | grpc | mcp | worker | portal"),
     host: str = typer.Option("", help="监听地址（默认取配置）"),
     port: int = typer.Option(0, help="监听端口（默认取配置）"),
 ) -> None:
@@ -72,6 +73,18 @@ def serve(
         import uvicorn
 
         uvicorn.run("graph_engine.interfaces.http_app:create_app", host=host or settings.http_host, port=port or settings.http_port, factory=True)
+    elif kind == "portal":
+        import uvicorn
+
+        portal_port = port or settings.portal_port
+        # 让门户构造默认 Origin 白名单时使用 --port 的实际监听端口
+        os.environ["GRAPH_ENGINE_PORTAL_PORT"] = str(portal_port)
+        uvicorn.run(
+            "graph_engine.interfaces.portal_app:create_portal_app",
+            host=host or settings.portal_host,
+            port=portal_port,
+            factory=True,
+        )
     elif kind == "grpc":
         from .grpc_server import serve_grpc
 
@@ -85,7 +98,7 @@ def serve(
 
         worker_main(argv=["worker", "-l", "info"])
     else:
-        raise typer.BadParameter(f"未知服务类型：{kind}（支持 http|grpc|mcp|worker）")
+        raise typer.BadParameter(f"未知服务类型：{kind}（支持 http|grpc|mcp|worker|portal）")
 
 
 # ---------- graph ----------

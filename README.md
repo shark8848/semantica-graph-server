@@ -1,7 +1,8 @@
 # Semantica Graph Engine
 
 把已安装的 `semantica`（0.6.5）封装为可对外完整服务的图引擎，统一提供
-**HTTP / gRPC / Celery / MCP / CLI** 五类接口；open-ikc 的图谱服务能力可消费本引擎。
+**HTTP / gRPC / Celery / MCP / CLI** 五类接口，并内置 **Semantica Knowledge Explorer Portal**；
+open-ikc 的图谱服务能力可消费本引擎。
 
 - 设计方案：`docs/解决方案.md`
 - gRPC 权威契约：`proto/graph/v1/graph.proto`
@@ -16,6 +17,9 @@
 # 启动 HTTP 服务（默认 18010）
 graph-engine serve http
 
+# 启动 Knowledge Explorer 门户（默认 127.0.0.1:18011）
+graph-engine serve portal
+
 # CLI 走通全链路
 graph-engine graph create --name 测试图 --kb-id kb_demo \
   --schema '{"entityTypes":[{"type":"person"}],"relationTypes":[]}'
@@ -24,7 +28,7 @@ graph-engine graph stat graph_xxx
 graph-engine graph export graph_xxx
 ```
 
-## 五类接口
+## 接口与门户
 
 | 协议面 | 入口 | 说明 |
 | --- | --- | --- |
@@ -33,6 +37,27 @@ graph-engine graph export graph_xxx
 | Celery | `graph-engine serve worker` | 任务 `graph_engine.build / merge / deprecate_doc / export`，broker 默认 redis |
 | MCP | `graph-engine serve mcp` | stdio JSON-RPC，`initialize / tools/list / tools/call` |
 | CLI | `graph-engine ...` | typer，退出码 0/1/6 约定同 open-ikc `ikc` |
+| Portal | `graph-engine serve portal` | Semantica Knowledge Explorer（React + FastAPI），默认 `127.0.0.1:18011` |
+
+### Knowledge Explorer Portal
+
+- 复用 `semantica[explorer]` 的完整 Explorer API 与随 wheel 发布的前端静态产物，无需 Node 运行时。
+- 启动时把 `GRAPH_ENGINE_PORTAL_GRAPH_ID` 指定的图谱投影为 Explorer `ContextGraph`；留空则选择存储中
+  最近创建的一张图，无图时展示空图。
+- `GET /api/portal/info` 查看当前图与可选图列表；`POST /api/portal/refresh?graphId=<id>` 刷新快照或切图。
+- 门户左下角“设置”菜单统一提供语言与显示样式：语言支持 `EN / 中文`，可写入 `localStorage` 或用
+  `?lang=en` / `?lang=zh-CN` 指定；显示样式保留默认深色，并新增浅色与护眼绿，可用 `?theme=light`
+  / `?theme=green` 指定。中文语言包与主题由本仓运行时注入，不修改上游 Explorer 静态产物。
+- 本体编辑器采用类节点快捷操作：悬停类节点可直接添加属性、约束或公理，右键菜单提供相同入口；
+  从类节点右侧连接点拖到另一个类即可建立属性关系。选中关联后可在右侧面板编辑属性名，选中类后
+  可查看并编辑/删除其约束和公理。重命名、确认和提示对话框均由门户替换为居中自定义对话框，不使用
+  浏览器原生 `prompt / confirm / alert`。
+- Explorer 是**只读门户**：页面内的编辑只作用于内存快照，不回写引擎；刷新后重新读取引擎存储。
+- 默认只放行 `localhost` / `127.0.0.1` / `[::1]` 的 `18010`、`18011` 与 `18180`（HTTP CORS 与 WebSocket
+  `Origin` 校验）；经服务器 IP 或域名访问时，用 `ALLOWED_ORIGINS=http://<host>:<port>`（逗号分隔）显式放行。
+- 默认匿名可读；设置 `SEMANTICA_API_KEY` 后 Explorer REST/WebSocket 需要 `X-API-Key`。
+- Docker 中门户与引擎共用 HAProxy 的 `18180` 入口：浏览器打开 `http://127.0.0.1:18180/`，引擎 API 仍为
+  `http://127.0.0.1:18180/api/v1/graph/*`。
 
 ## Python SDK
 
@@ -55,7 +80,7 @@ with GraphEngineClient("http://127.0.0.1:18010") as client:
 
 ## 核心设计
 
-- 分层：`interfaces`（五面）→ `application.GraphEngineService`（用例）→ `domain`（稳定 ID/schema/合并规则）→ `persistence`（存储后端：**缺省 Neo4j**，`GRAPH_ENGINE_STORE_BACKEND=sqlite` 回 SQLite）+ `adapters`（semantica）。
+- 分层：`interfaces`（五面 + Portal）→ `application.GraphEngineService`（用例）→ `domain`（稳定 ID/schema/合并规则）→ `persistence`（存储后端：**缺省 Neo4j**，`GRAPH_ENGINE_STORE_BACKEND=sqlite` 回 SQLite）+ `adapters`（semantica）。
 - 线缆形状单一来源：`ikc-sdk-lib==0.8.3`（`ikc_sdk.core.models.graph` 图谱资产 / `core.api.graph.*` G 域接口 /
   `core.trace` 23 位 traceId / `EngineJobView` 作业视图与状态映射）——引擎只做「行 → 视图」映射与校验，
   分页壳含 `totalPages`，作业视图保留本地态 `status` 并给出外态 `taskStatus`（契约测试守护）。
@@ -63,7 +88,9 @@ with GraphEngineClient("http://127.0.0.1:18010") as client:
   终态由 `celery_app._run_job` 统一回写：成功 `success` + `result`，失败 `failed` + `error`
   （异常仍向上抛）——只在成功时回写会让失败作业停在 `pending`。
 - 稳定 ID 与增量合并/证据/置信度/schema 覆盖率语义**兼容 open-ikc 现有实现**，可零成本替换其进程内 `GraphStore`。
-- semantica 集成采用守卫式导入：`GraphBuilder` 建图、`GraphAnalyzer` 分析、`export` 导出；`semantica.context/vector_store` 当前因 pinecone 桩包冲突不可用，引擎不依赖该链路（修复路径见 `docs/方案-原生MCP检索接入.md`：先卸载改名桩 `pinecone-client`，再装新发布名 `pinecone>=6,<7`）。
+- semantica 集成采用守卫式导入：`GraphBuilder` 建图、`GraphAnalyzer` 分析、`export` 导出；核心引擎不依赖
+  `semantica.context/vector_store`。Explorer 门户仅需该包提供 `ContextGraph`，启动时对已知的 `pinecone-client`
+  改名桩做局部兼容；检索链路的正式修复仍见 `docs/方案-原生MCP检索接入.md`。
 
 ## 测试
 
@@ -75,14 +102,15 @@ with GraphEngineClient("http://127.0.0.1:18010") as client:
 
 ## Docker 部署（单镜像 + HAProxy 反向代理）
 
-- 构建统一镜像（图引擎 + HAProxy 代理层同容器）：`bash scripts/build_docker.sh`（默认同时导出
+- 构建统一镜像（图引擎 + Explorer 门户 + HAProxy 同容器）：`bash scripts/build_docker.sh`（默认同时导出
   `docker/images/<tag>.tar.gz` 离线包，`--no-save` 只构建）
-- 启动：`docker compose up -d`（HAProxy 对外入口 HTTP `18180` / gRPC `18151` / stats `8406`；compose 栈默认
+- 启动：`docker compose up -d`（HAProxy 对外入口 HTTP+Portal `18180` / gRPC `18151` / stats `8406`；compose 栈默认
   启用容器内 Celery worker，broker/backend 指向**宿主本地 Redis**，`async=true` 建图由 worker 异步执行，
   `GET /api/v1/graph/jobs/{id}` 轮询）
+- 门户：浏览器打开 `http://127.0.0.1:18180/`；可用 `GRAPH_ENGINE_PORTAL_GRAPH_ID` 固定展示某张图。
 - 部署手册（本机构建 → 启动验证 → 离线镜像导出/导入 → 非 compose `docker run` → 升级回滚 → 排障）：
   `docs/本地Docker部署手册.md`；速查版：`docs/Docker部署与HAProxy.md`
-- 冒烟验证：`bash scripts/docker_smoke.sh`（HTTP/gRPC/stats/回环隔离/非 root/Celery 端到端/MCP 与 CLI 八项）
+- 冒烟验证：`bash scripts/docker_smoke.sh`（HTTP+Portal/gRPC/stats/回环隔离/非 root/Celery 端到端/MCP 与 CLI）
 - 图存储后端 **Neo4j（缺省）**：`bash scripts/build_neo4j.sh` 准备 `ikc-neo4j:<版本>` 镜像（上游官方镜像不重编，
   缺省导出离线包）；`bash scripts/docker-run-neo4j.sh {start,status,logs,restart,stop}` 管理独立容器
   （`--restart unless-stopped`，宿主重启自动拉起；7474 Browser / 7687 Bolt）。

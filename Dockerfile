@@ -1,10 +1,11 @@
 #
-# Semantica Graph Engine 统一镜像（图引擎 + HAProxy 代理层单镜像）：
-#   runtime —— Python 3.12 + graph-engine（HTTP/gRPC/Celery/MCP/CLI）+ HAProxy 反向代理
+# Semantica Graph Engine 统一镜像（图引擎 + Explorer 门户 + HAProxy 单镜像）：
+#   runtime —— Python 3.12 + graph-engine（HTTP/gRPC/Celery/MCP/CLI/Portal）+ HAProxy
 #
-# 拓扑（容器内）：client -> HAProxy(:8080 HTTP / :50051 gRPC / :8404 stats)
-#                         -> graph-engine HTTP(127.0.0.1:18010) / gRPC(127.0.0.1:50051)（仅回环）
-#   - 引擎服务只监听 127.0.0.1，不直接对外暴露；对外唯一入口为 HAProxy。
+# 拓扑（容器内）：client -> HAProxy(:8080 HTTP+Portal / :50051 gRPC / :8404 stats)
+#                         -> graph-engine HTTP(127.0.0.1:18010) / gRPC(127.0.0.1:50051)
+#                         -> Explorer Portal(127.0.0.1:18011)（均仅回环）
+#   - 引擎与门户只监听 127.0.0.1，不直接对外暴露；对外唯一入口为 HAProxy。
 #   - HAProxy 配置模板 /etc/haproxy/haproxy.cfg.tmpl 由入口脚本 envsubst 渲染
 #     （stats 账号/密码、引擎内部端口等自动配置，见 docker/entrypoint.sh）。
 #
@@ -45,10 +46,13 @@ COPY pyproject.toml ./
 COPY graph_engine/ ./graph_engine/
 RUN pip install --no-cache-dir --no-build-isolation --no-deps .
 
+# Explorer 前端静态产物随 semantica wheel 提供；镜像构建期显式校验，避免发布空门户。
+RUN python -c "from pathlib import Path; import semantica; p=Path(semantica.__file__).parent/'static'/'index.html'; assert p.is_file(), f'Explorer static missing: {p}'"
+
 # ---------- 阶段 2：运行时 ----------
 FROM python:3.12-slim AS runtime
 
-ARG VERSION=0.1.0
+ARG VERSION=0.3.0
 
 # HAProxy 反向代理 + gettext（envsubst 渲染 stats 账号与引擎端口）
 RUN apt-get update \
@@ -79,11 +83,11 @@ USER appuser
 EXPOSE 8080 50051 8404
 
 LABEL org.opencontainers.image.title="Semantica Graph Engine" \
-      org.opencontainers.image.description="Graph engine (HTTP/gRPC/Celery/MCP/CLI) + HAProxy reverse proxy" \
+      org.opencontainers.image.description="Graph engine (HTTP/gRPC/Celery/MCP/CLI) + Explorer portal + HAProxy reverse proxy" \
       org.opencontainers.image.version="${VERSION}"
 
 # 容器健康状态：经 HAProxy 端到端探测（docker run 单容器场景；compose 另配 healthcheck）
 HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=5 \
-  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3); urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=3)"
 
 ENTRYPOINT ["/usr/local/bin/graph-engine-entrypoint.sh"]

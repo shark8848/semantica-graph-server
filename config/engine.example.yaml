@@ -2,10 +2,15 @@
 # 环境变量：GRAPH_ENGINE_DATA_DIR / GRAPH_ENGINE_DB_PATH /
 #           GRAPH_ENGINE_HTTP_HOST / GRAPH_ENGINE_HTTP_PORT /
 #           GRAPH_ENGINE_GRPC_HOST / GRAPH_ENGINE_GRPC_PORT /
+#           GRAPH_ENGINE_PORTAL_HOST / GRAPH_ENGINE_PORTAL_PORT /
+#           GRAPH_ENGINE_PORTAL_GRAPH_ID /
 #           GRAPH_ENGINE_CELERY_BROKER / GRAPH_ENGINE_CELERY_BACKEND /
 #           GRAPH_ENGINE_MCP_TRANSPORT / GRAPH_ENGINE_LOG_LEVEL /
 #           GRAPH_ENGINE_SPARQL_TIMEOUT / GRAPH_ENGINE_SPARQL_MAX_ROWS /
 #           GRAPH_ENGINE_SEMANTICA（0 关闭 semantica 集成）
+#
+# Explorer 另直接读取 semantica 的 ALLOWED_ORIGINS（CORS/WebSocket Origin 白名单）
+# 与 SEMANTICA_API_KEY（留空 = 门户匿名只读）。
 
 data_dir: data
 db_path: ""
@@ -15,6 +20,11 @@ http:
 grpc:
   host: 0.0.0.0
   port: 50051
+portal:
+  host: 127.0.0.1
+  port: 18011
+  # 留空 = 展示存储中最近创建的一张图
+  graph_id: ""
 celery:
   broker: redis://localhost:6379/0
   backend: redis://localhost:6379/0

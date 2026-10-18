@@ -1,7 +1,8 @@
 # Repository Guidelines
 
 Semantica Graph Engine：把已安装的 `semantica`（0.6.5）封装为对外完整服务的图引擎，统一提供
-**HTTP / gRPC / Celery / MCP / CLI** 五类接口；open-ikc 的图谱服务能力可消费本引擎。
+**HTTP / gRPC / Celery / MCP / CLI** 五类接口，并内置 **Semantica Knowledge Explorer Portal**；
+open-ikc 的图谱服务能力可消费本引擎。
 权威设计文档：`docs/解决方案.md`；gRPC 契约：`proto/graph/v1/graph.proto`；
 部署：`docs/本地Docker部署手册.md`（本地构建/启动/离线迁移/运维），速查版 `docs/Docker部署与HAProxy.md`。
 
@@ -9,7 +10,8 @@ Semantica Graph Engine：把已安装的 `semantica`（0.6.5）封装为对外�
 
 - `docs/解决方案.md` — 设计方案（五面接口、分层、稳定 ID/合并/证据/置信度语义）。
 - `proto/graph/v1/graph.proto` — gRPC 权威契约；`graph_engine/interfaces/grpc_server.py` 为运行时动态 descriptor 实现。
-- `graph_engine/interfaces/` — HTTP / gRPC / Celery / MCP / CLI 五面；共用 `application.GraphEngineService`。
+- `graph_engine/interfaces/` — HTTP / gRPC / Celery / MCP / CLI 五面 + Explorer 门户（`portal_app.py`，
+  复用 `semantica[explorer]`）；共用 `application.GraphEngineService`。
 - `graph_engine/domain/` — 稳定 ID / schema / 合并规则（与 open-ikc 语义兼容）；`constraints.py` 为
   **抽取约束画像**（P4：人工修正沉淀 —— 别名表 / 类型表 / 黑名单 / few-shot 样例），按图持久化在
   `graph_constraints`（SQLite 表 / Neo4j `:GraphEngineGraphConstraint`），经 `GET|PUT /graphs/{id}/constraints`
@@ -26,15 +28,16 @@ Semantica Graph Engine：把已安装的 `semantica`（0.6.5）封装为对外�
   数据类型，只报告不阻断 D4/D5）/ 候选聚合（D6 只产候选）/ 导出（json 本地、owl·turtle·shacl 走
   `semantica.ontology`，守卫式降级 `260009`）；编译产物快照按图按版本存 `graph_ontology`
   （SQLite 表 / Neo4j `:GraphEngineGraphOntology`，D1 只缓存产物不存定义）。
-- `docker/` + `Dockerfile` — 单镜像部署（图引擎 + HAProxy 代理层）；`scripts/build_docker.sh`（构建 + `docker save` 导出离线包，`--no-save` 跳过）、`scripts/docker_smoke.sh`（冒烟）。
+- `docker/` + `Dockerfile` — 单镜像部署（图引擎 + Explorer 门户 + HAProxy 代理层）；`scripts/build_docker.sh`（构建 + `docker save` 导出离线包，`--no-save` 跳过）、`scripts/docker_smoke.sh`（冒烟）。
 - 新增代码按此分层放置，并保持 `docs/解决方案.md` 与接口 envelope 语义同步。
 
 ## Build, Test, and Development Commands
 
 - 安装：`.venv/bin/pip install -e . --no-build-isolation`
 - 测试：`.venv/bin/pip install -e '.[test]' --no-build-isolation` 后 `.venv/bin/python -m pytest tests -q`
-- 本地启动：`graph-engine serve http`（默认 18010）/ `serve grpc` / `serve worker` / `serve mcp`
-- Docker：`bash scripts/build_docker.sh`（构建 + 导出 `docker/images/*.tar.gz`）→ `docker compose up -d`（对外 HTTP 18180 / gRPC 18151 / stats 8406）→ `bash scripts/docker_smoke.sh`
+- 本地启动：`graph-engine serve http`（默认 18010）/ `serve grpc` / `serve worker` / `serve mcp` /
+  `serve portal`（默认 `127.0.0.1:18011`）
+- Docker：`bash scripts/build_docker.sh`（构建 + 导出 `docker/images/*.tar.gz`）→ `docker compose up -d`（对外 HTTP+Portal 18180 / gRPC 18151 / stats 8406）→ `bash scripts/docker_smoke.sh`
 
 ## Coding Style & Naming Conventions
 
@@ -44,7 +47,7 @@ Semantica Graph Engine：把已安装的 `semantica`（0.6.5）封装为对外�
 
 ## Testing Guidelines
 
-- 全量回归：`.venv/bin/python -m pytest tests -q`（**115 passed, 3 skipped**，覆盖 domain/存储/application/五面接口；含本体面 `tests/test_ontology.py` 21 例）。
+- 全量回归：`.venv/bin/python -m pytest tests -q`（**135 passed, 3 skipped**，覆盖 domain/存储/application/五面接口与 Explorer 门户；含本体面 `tests/test_ontology.py` 21 例、门户 `tests/test_portal.py` 6 例）。
 - Docker 改动必须跑 `bash scripts/docker_smoke.sh`（/health、HTTP create+stat、gRPC 经 HAProxy、stats 鉴权、回环隔离、非 root）。
 
 ## 依赖契约（`ikc-sdk-lib`，跨仓归位）
@@ -76,10 +79,9 @@ Semantica Graph Engine：把已安装的 `semantica`（0.6.5）封装为对外�
 - Auth: Classic PAT（`project` scope）写入 `/tmp/gh_token`（chmod 600），并在 `~/.gh_token` 留持久副本
   （`/tmp` 重启会清空；`scripts/sync-github-projects.sh` 依次回退读取，同一令牌可复用于其它项目）；
   **两个位置均禁止入库**；fine-grained PAT 无法访问用户级 Projects v2。
-- 最近同步：2026-09-16（`bash scripts/sync-github-projects.sh docs/project-board.tsv` →
-  `ok=17 updated=16 fail=0`，新增「文本建图关系抽取与 build 响应记录回传」条目）。同日用 `deleteProjectV2Item` 清掉历史重命名遗留的重复旧条目
-  「Celery worker 接入真实 Redis（容器内启用）」，回读 `totalCount=15`、节点 15、无归档，
-  与 `docs/project-board.tsv` 逐条一致（僵尸条目不再出现，无需再手工对账）。
+- 最近同步：2026-10-18（`bash scripts/sync-github-projects.sh docs/project-board.tsv` →
+  `ok=24 updated=23 fail=0`，新增「Semantica Explorer 门户接入」「本体编辑器画布式交互与 Portal 外观设置」
+  等条目；当前 TSV 共 24 条）。
 - 条目清单（契约的一部分）：`docs/project-board.tsv`，格式 `标题<TAB>状态<TAB>优先级`；
   状态 ∈ `未开始|进行中|已完成`（看板选项为英文，按别名映射 Backlog / In progress / Done），
   优先级 ∈ `P0|P1|P2`（可空）。

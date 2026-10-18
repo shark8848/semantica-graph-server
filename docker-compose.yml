@@ -1,14 +1,17 @@
-# Semantica Graph Engine Docker 栈：单镜像（图引擎 + HAProxy 代理层同容器）
+# Semantica Graph Engine Docker 栈：单镜像（图引擎 + Explorer 门户 + HAProxy 同容器）
 #
 # 使用：
 #   1) bash scripts/build_docker.sh        # 构建镜像
 #   2) docker compose up -d                # 启动
-#   3) curl -s http://127.0.0.1:18180/health
+#   3) curl -s http://127.0.0.1:18180/health        # 引擎探针
+#      curl -s http://127.0.0.1:18180/api/health    # Explorer 门户探针
+#      浏览器打开 http://127.0.0.1:18180/           # Knowledge Explorer 门户
 #   4) gRPC 客户端直连 127.0.0.1:18151（HAProxy TCP 透传）
 #   5) HAProxy stats: http://127.0.0.1:8406/（HAPROXY_STATS_USER / HAPROXY_STATS_PASSWORD）
 #
-# 拓扑：宿主机 -> HAProxy(:8080 HTTP / :50051 gRPC / :8404 stats)
-#              -> graph-engine(127.0.0.1:18010 / 127.0.0.1:50051，仅回环，不对外)
+# 拓扑：宿主机 -> HAProxy(:8080 HTTP+Portal / :50051 gRPC / :8404 stats)
+#              -> graph-engine(127.0.0.1:18010 / :50051，仅回环)
+#              -> Explorer Portal(127.0.0.1:18011，仅回环)
 #              -> 宿主本地 redis(Celery broker/backend，经 host.docker.internal 访问，不启动 redis 容器)
 # 升级旧镜像：先 bash scripts/build_docker.sh，再 docker compose up -d --build（避免复用旧 tag 镜像）
 # 生产必改：HAPROXY_STATS_PASSWORD。
@@ -28,7 +31,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: ikc-graph-engine:0.2.0
+    image: ikc-graph-engine:0.3.0
     restart: unless-stopped
     extra_hosts:
       # 让容器内经 host.docker.internal 访问宿主本地 redis（host-gateway 映射宿主网关 IP）
@@ -38,6 +41,15 @@ services:
       GRAPH_ENGINE_DB_PATH: "${GRAPH_ENGINE_DB_PATH:-data/engine.db}"
       GRAPH_ENGINE_SEMANTICA: "${GRAPH_ENGINE_SEMANTICA:-1}"
       GRAPH_ENGINE_LOG_LEVEL: "${GRAPH_ENGINE_LOG_LEVEL:-INFO}"
+      # 门户缺省展示最新创建的图谱；可固定到某张图（留空 = 自动选择）
+      GRAPH_ENGINE_PORTAL_GRAPH_ID: "${GRAPH_ENGINE_PORTAL_GRAPH_ID:-}"
+      # 门户内部端口（仅回环；改后 HAProxy 自动跟随）
+      GRAPH_ENGINE_PORTAL_PORT: "${GRAPH_ENGINE_PORTAL_PORT:-18011}"
+      # 非本机访问（如 http://<服务器IP>:18180）时，把该 Origin 加入白名单（逗号分隔）；
+      # 留空 = 仅放行 localhost / 127.0.0.1 / [::1] 的 18010 / 18011 / 18180。
+      ALLOWED_ORIGINS: "${ALLOWED_ORIGINS:-}"
+      # 留空 = 门户匿名可读；设置后 Explorer REST/WebSocket 需要 X-API-Key
+      SEMANTICA_API_KEY: "${SEMANTICA_API_KEY:-}"
       # Celery worker：compose 栈默认启用，broker/backend 指向宿主本地 redis（带密码）。
       # docker run 单容器默认仍为关闭（entrypoint 内 GRAPH_ENGINE_CELERY_ENABLED 缺省 0），
       # 此处显式传 1 仅影响 compose 栈；单容器启用需自备可达 broker/backend。
@@ -64,8 +76,8 @@ services:
       - engine_data:/app/data
       - engine_logs:/app/logs
     healthcheck:
-      # 经 HAProxy 探测（端到端：HAProxy -> 引擎 127.0.0.1:18010）
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"]
+      # 经 HAProxy 同时探测引擎与 Explorer 门户
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3); urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=3)"]
       interval: 10s
       timeout: 3s
       retries: 5

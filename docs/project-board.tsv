@@ -23,3 +23,5 @@ Celery 作业失败落 failed + error（不再停在 pending）	已完成	P1
 SDK 0.1.1：ikc-sdk-lib pin 升级到 0.8.3（已发布 PyPI）	已完成	P2
 图存储后端缺省切 Neo4j（neo4j_store + 工厂，0.1.2→0.2.0）	已完成	P0
 Neo4j 存储后端单测（工厂 5 条 + 实图库 3 条）	已完成	P1
+Semantica Explorer 门户接入（上游 explorer：serve portal + Docker/HAProxy 对外入口）	已完成	P1
+本体编辑器画布式交互与 Portal 外观设置（拖拽关联/快捷约束公理/三套主题/左下角设置）	已完成	P1

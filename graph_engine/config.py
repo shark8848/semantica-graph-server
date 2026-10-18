@@ -67,6 +67,10 @@ class Settings:
     http_port: int = field(default_factory=lambda: int(_env("GRAPH_ENGINE_HTTP_PORT", "18010")))
     grpc_host: str = field(default_factory=lambda: _env("GRAPH_ENGINE_GRPC_HOST", "0.0.0.0"))
     grpc_port: int = field(default_factory=lambda: int(_env("GRAPH_ENGINE_GRPC_PORT", "50051")))
+    # Knowledge Explorer 门户：容器内只监听回环，经 HAProxy 对外提供
+    portal_host: str = field(default_factory=lambda: _env("GRAPH_ENGINE_PORTAL_HOST", "127.0.0.1"))
+    portal_port: int = field(default_factory=lambda: int(_env("GRAPH_ENGINE_PORTAL_PORT", "18011")))
+    portal_graph_id: str = field(default_factory=lambda: _env("GRAPH_ENGINE_PORTAL_GRAPH_ID", ""))
     celery_broker: str = field(default_factory=lambda: _env("GRAPH_ENGINE_CELERY_BROKER", "redis://localhost:6379/0"))
     celery_backend: str = field(default_factory=lambda: _env("GRAPH_ENGINE_CELERY_BACKEND", "redis://localhost:6379/0"))
     celery_enabled: bool = field(default_factory=lambda: _env_bool("GRAPH_ENGINE_CELERY_ENABLED", False))

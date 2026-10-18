@@ -4,9 +4,9 @@ set -euo pipefail
 # Docker 单镜像栈冒烟验证：
 #   1) 构建镜像（若 IMAGE_TAG 已存在则跳过构建，可用 --force-build 强制）
 #   2) 起容器（HAProxy 对外 18180 HTTP / 18151 gRPC / 8406 stats）
-#   3) 断言：/health、HTTP create+stat、gRPC 经 HAProxy 调用、
+#   3) 断言：/health、Explorer 门户（首页 + 图谱快照）、HTTP create+stat、gRPC 经 HAProxy 调用、
 #      stats 默认凭据 200 / 错误凭据 401、
-#      引擎 18010/50051 仅回环（容器 IP 连接被拒）、容器非 root 运行、
+#      引擎 18010 / 门户 18011 仅回环（容器 IP 连接被拒）、容器非 root 运行、
 #      Celery 端到端（真实 Redis：worker 进程 + HTTP async 建图至 success）、
 #      容器内 CLI / MCP 冒烟
 # 用法：bash scripts/docker_smoke.sh [--force-build]
@@ -107,7 +107,7 @@ C1=$(curl -s -m 5 -o /dev/null -w '%{http_code}' -u "admin:change-me" "http://12
 C2=$(curl -s -m 5 -o /dev/null -w '%{http_code}' -u "admin:wrong" "http://127.0.0.1:${STATS_PORT}/")
 [[ "$C2" == "401" ]] || fail "stats 错误凭据应 401，实际 $C2"
 
-echo "[smoke] 5. 引擎 18010/50051 仅回环（容器 IP 直连引擎 HTTP 应被拒，引擎 socket 仅在 127.0.0.1）"
+echo "[smoke] 5. 引擎 18010 / 门户 18011 仅回环（容器 IP 直连内部端口应被拒）"
 CID=$(docker compose ps -q engine)
 docker exec "$CID" python -c '
 import os, re, socket, subprocess, sys
@@ -127,7 +127,7 @@ else:
 finally:
     s.close()
 
-# 2) 引擎进程（serve http/grpc）的监听 socket 必须仅在回环
+# 2) 引擎/门户进程（serve http/grpc/portal）的监听 socket 必须仅在回环
 #    （127.0.0.1 / ::1 / ::ffff:127.0.0.1）；50051 上容器 IP 可连属 HAProxy 对外入口，不在此列
 listen = {}
 for f in ("/proc/net/tcp", "/proc/net/tcp6"):
@@ -144,7 +144,7 @@ for pid in os.listdir("/proc"):
         cmd = open(f"/proc/{pid}/cmdline", "rb").read().decode(errors="replace").replace(chr(0), " ").strip()
     except OSError:
         continue
-    if not re.search(r"graph-engine serve (http|grpc)", cmd):
+    if not re.search(r"graph-engine serve (http|grpc|portal)", cmd):
         continue
     for fd in os.listdir(f"/proc/{pid}/fd"):
         try:
@@ -155,7 +155,7 @@ for pid in os.listdir("/proc"):
         if m and m.group(1) in listen and listen[m.group(1)].split(":")[0] not in LOOPBACK:
             bad.append(f"pid={pid} {cmd} -> {listen[m.group(1)]}")
 if bad:
-    print("FAIL: 引擎存在非回环监听:", bad)
+    print("FAIL: 引擎/门户存在非回环监听:", bad)
     sys.exit(1)
 sys.exit(0)
 ' || fail "回环隔离失效"
@@ -226,6 +226,57 @@ done
 STAT_ASYNC=$(curl -s -m 15 "http://127.0.0.1:${HTTP_PORT}/api/v1/graph/graphs/${ASYNC_GID}/stat")
 echo "$STAT_ASYNC" | grep -q '"nodeCount":1' || fail "async 建图后 stat 异常: $STAT_ASYNC"
 
+echo "[smoke] 7d) Explorer 门户：首页静态产物 + /api/health + 切到异步图并读取快照"
+PORTAL_INDEX=$(curl -fsS -m 10 "http://127.0.0.1:${HTTP_PORT}/") || fail "门户首页不可达"
+echo "$PORTAL_INDEX" | grep -q 'Semantica Knowledge Explorer' || fail "门户首页缺少 Explorer 标题"
+echo "$PORTAL_INDEX" | grep -q '/portal-i18n.js' || fail "门户首页缺少中英文语言包"
+PORTAL_I18N=$(curl -fsS -m 10 "http://127.0.0.1:${HTTP_PORT}/portal-i18n.js") || fail "门户语言包不可达"
+echo "$PORTAL_I18N" | grep -q '__SKE_I18N__' || fail "门户语言包内容异常"
+echo "$PORTAL_I18N" | grep -q 'Semantica 知识浏览器' || fail "门户语言包缺少中文标题"
+PORTAL_HEALTH=$(curl -fsS -m 10 "http://127.0.0.1:${HTTP_PORT}/api/health") || fail "门户 /api/health 不可达"
+echo "$PORTAL_HEALTH" | grep -q '"status":"ok"' || fail "门户健康检查异常: $PORTAL_HEALTH"
+PORTAL_REFRESH=$(curl -fsS -m 20 -X POST "http://127.0.0.1:${HTTP_PORT}/api/portal/refresh?graphId=${ASYNC_GID}") \
+  || fail "门户刷新图谱失败"
+echo "$PORTAL_REFRESH" | grep -q "\"graphId\":\"${ASYNC_GID}\"" || fail "门户未切到目标图谱: $PORTAL_REFRESH"
+PORTAL_STATS=$(curl -fsS -m 20 "http://127.0.0.1:${HTTP_PORT}/api/graph/stats") || fail "门户图谱统计不可达"
+echo "$PORTAL_STATS" | grep -q '"node_count":1' || fail "门户未投影引擎图谱节点: $PORTAL_STATS"
+
+echo "[smoke] 7e) Explorer WebSocket Origin：门户入口放行、外部 Origin 拒绝"
+.venv/bin/python - "$HTTP_PORT" <<'PY' || fail "Explorer WebSocket Origin 校验失败"
+import asyncio
+import json
+import sys
+
+import websockets
+from websockets.exceptions import InvalidStatus
+
+
+async def main() -> None:
+    url = f"ws://127.0.0.1:{sys.argv[1]}/ws/graph-updates"
+    async with websockets.connect(
+        url,
+        origin=f"http://127.0.0.1:{sys.argv[1]}",
+        proxy=None,
+        open_timeout=10,
+    ) as websocket:
+        message = json.loads(await asyncio.wait_for(websocket.recv(), timeout=10))
+        assert message.get("event") == "connection_ack", message
+
+    try:
+        async with websockets.connect(
+            url,
+            origin="http://mallory.example",
+            proxy=None,
+            open_timeout=10,
+        ):
+            raise AssertionError("外部 Origin 不应建立 WebSocket 连接")
+    except InvalidStatus as exc:
+        assert exc.response.status_code == 403, exc.response.status_code
+
+
+asyncio.run(main())
+PY
+
 echo "[smoke] 8. 镜像内 CLI + MCP 冒烟（docker exec，appuser 非 root）"
 
 # 8a) CLI：--help 退出码 0；create + stat 走真实引擎（与 HTTP 同容器共享
@@ -252,4 +303,4 @@ echo "$MCP_OUT" | grep -q '"serverInfo"' || fail "MCP initialize 缺少 result.s
 echo "$MCP_OUT" | grep -q '"id": 2' || fail "MCP tools/list 缺少 id=2 响应: $MCP_OUT"
 echo "$MCP_OUT" | grep -q '"graph_create"' || fail "MCP tools/list 缺少工具列表: $MCP_OUT"
 
-echo "[smoke] PASS：单镜像栈全部冒烟通过（HTTP ${HTTP_PORT} / gRPC ${GRPC_PORT} / stats ${STATS_PORT} / Celery / MCP / CLI）"
+echo "[smoke] PASS：单镜像栈全部冒烟通过（HTTP+Portal ${HTTP_PORT} / gRPC ${GRPC_PORT} / stats ${STATS_PORT} / Celery / MCP / CLI）"
