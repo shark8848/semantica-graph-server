@@ -115,3 +115,9 @@ with GraphEngineClient("http://127.0.0.1:18010") as client:
   缺省导出离线包）；`bash scripts/docker-run-neo4j.sh {start,status,logs,restart,stop}` 管理独立容器
   （`--restart unless-stopped`，宿主重启自动拉起；7474 Browser / 7687 Bolt）。
   引擎侧连接见 `docker/.env.example` 的 `GRAPH_ENGINE_NEO4J_*`；不可达时告警降级 SQLite（`GRAPH_ENGINE_DB_PATH`）
+
+### 富文本正文抽取
+
+`build_from_text` 对含 HTML 结构的正文先转换为可读文本，再统一用于实体候选、LLM 增强和关系抽取。保留段落及表格行、单元格分隔，去除 script/style、标签属性和图片地址，不请求外部 URL；普通文本、Markdown 围栏和行内代码原样保留。原始文件与 Core 文档存储不变，证据 `snippet` 来自抽取正文，不生成指向原文的新 offset。
+
+2026-10-28 真实TXT大图复测与原件核验见 [工作区报告](../docs/大图复测-2026-10-27/README.md)。
