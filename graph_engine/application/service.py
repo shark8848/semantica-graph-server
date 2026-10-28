@@ -343,6 +343,10 @@ class GraphEngineService:
         if llm is None:
             llm = _env_bool("GRAPH_ENGINE_LLM_ENHANCE", False)
         meta = self._require_graph(graph_id_value)
+        # 候选、LLM span 和关系证据使用同一可读正文；原文存储不变。
+        from ..adapters.text_normalization import normalize_extraction_text
+
+        text = normalize_extraction_text(text or "")
         schema = validate_graph_schema(schema or meta.schema)
         entity_types = [
             str(e.get("type", "")).strip()
