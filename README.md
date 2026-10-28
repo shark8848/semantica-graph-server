@@ -61,8 +61,8 @@ graph-engine graph export graph_xxx
 
 ## Python SDK
 
-应用侧集成推荐直接用 SDK（`sdk/python`，独立打包 `semantica-graph-sdk` v0.1.1，依赖 `httpx` + `ikc-sdk-lib`；
-已发布 PyPI：`pip install "semantica-graph-sdk==0.1.1"`）：
+应用侧集成推荐直接用 SDK（`sdk/python`，独立打包 `semantica-graph-sdk` v0.1.2，依赖 `httpx` + `ikc-sdk-lib`；
+已发布 PyPI：`pip install "semantica-graph-sdk==0.1.2"`）：
 
 ```python
 from semantica_graph_sdk import GraphEngineClient
