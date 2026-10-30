@@ -57,9 +57,9 @@ open-ikc 的图谱服务能力可消费本引擎。
 ## 依赖契约（`ikc-sdk-lib`，跨仓归位）
 
 - **pin**：`pyproject.toml`、`requirements.txt` 与 `sdk/python/pyproject.toml` 均以 `==` 精确 pin
-  `ikc-sdk-lib==0.36.0`（新增 Graph 引擎面共享契约：`GraphEngine*` DTO、回写项、schema / merge /
+  `ikc-sdk-lib==0.37.0`（新增 Graph 引擎面共享契约：`GraphEngine*` DTO、回写项、schema / merge /
   constraints 纯规则、六个 Celery 载荷与 `QUEUE_GRAPH_ENGINE`；本体域 O-01~O-24 契约保持不变）。引擎 venv 用本地 wheel 安装：
-  `.venv/bin/python -m pip install --no-index --no-deps --force-reinstall /home/sharkyai/ikc-sdk-lib/dist/ikc_sdk_lib-0.36.0-py3-none-any.whl`；
+  `.venv/bin/python -m pip install --no-index --no-deps --force-reinstall /home/sharkyai/ikc-sdk-lib/dist/ikc_sdk_lib-0.37.0-py3-none-any.whl`；
   升级须同步各处 pin + 契约测试 + 本节/`docs/解决方案.md` 说明。
 - **线缆形状唯一来源**：`ikc_sdk.core.models.graph_engine`（`GraphEngine*` 引擎 DTO / 作业视图 /
   回写项）、`ikc_sdk.core.models.graph_task`（六个 Celery 载荷）、`ikc_sdk.core.{graph_schema,graph_merge,graph_constraints}`

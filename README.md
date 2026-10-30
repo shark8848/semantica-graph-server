@@ -61,7 +61,7 @@ graph-engine graph export graph_xxx
 
 ## Python SDK
 
-应用侧集成推荐直接用 SDK（`sdk/python`，本地版本 `semantica-graph-sdk` v0.1.3，依赖 `httpx` + `ikc-sdk-lib==0.36.0`；
+应用侧集成推荐直接用 SDK（`sdk/python`，本地版本 `semantica-graph-sdk` v0.1.3，依赖 `httpx` + `ikc-sdk-lib==0.37.0`；
 PyPI 现有版本仍为 0.1.2，0.1.3 发布待授权）：
 
 ```python
@@ -83,7 +83,7 @@ with GraphEngineClient("http://127.0.0.1:18010") as client:
 ## 核心设计
 
 - 分层：`interfaces`（五面 + Portal）→ `application.GraphEngineService`（用例）→ `domain`（稳定 ID/schema/合并规则）→ `persistence`（存储后端：**缺省 Neo4j**，`GRAPH_ENGINE_STORE_BACKEND=sqlite` 回 SQLite）+ `adapters`（semantica）。
-- 线缆形状单一来源：`ikc-sdk-lib==0.36.0`（`ikc_sdk.core.models.graph_engine` 引擎 DTO /
+- 线缆形状单一来源：`ikc-sdk-lib==0.37.0`（`ikc_sdk.core.models.graph_engine` 引擎 DTO /
   `core.models.graph_task` Celery 载荷 / `core.{graph_schema,graph_merge,graph_constraints}` 纯规则 /
   `core.api.graph.*` G 域接口 / `core.trace` 23 位 traceId）——引擎只做「行 → 视图」映射与校验，
   分页壳含 `totalPages`，作业视图保留本地态 `status` 并给出外态 `taskStatus`（契约测试守护）。
