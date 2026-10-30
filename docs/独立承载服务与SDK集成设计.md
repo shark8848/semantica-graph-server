@@ -1,9 +1,9 @@
 # Semantica Graph Engine 独立承载服务与 SDK 集成设计（semantica-graph-sdk）
 
-> 版本：1.0.0（文档版本；SDK 包版本 0.1.2）
+> 版本：1.1.0（文档版本；SDK 包版本 0.1.3）
 > 状态：已实现并自测通过（`sdk/python`，`pytest` 58 passed，含跨仓模型绑定契约测试）
 > 发布形态：SDK 位于本仓库 `sdk/python/`，独立打包（dist 名 `semantica-graph-sdk`，import 名
-> `semantica_graph_sdk`，依赖 `httpx` + `ikc-sdk-lib==0.18.0`——图谱资产 DTO 的形状单一来源），
+> `semantica_graph_sdk`，依赖 `httpx` + `ikc-sdk-lib==0.36.0`——图谱资产与 Graph 引擎面契约的形状单一来源），
 > 与主包 `graph-engine`（服务端）解耦，可按需独立发版。
 > 适用范围：面向外部应用的集成客户端 SDK；图引擎作为**独立承载服务**（独立进程/容器）运行——
 > 本地 `graph-engine serve http`（默认 HTTP 18010）或 Docker 单镜像栈（HAProxy 入口 18180）。
@@ -29,8 +29,8 @@ RDF/SPARQL 视图、语义检索、异步任务（jobs）。应用侧直接调 H
 
 | 维度 | 约定 |
 | --- | --- |
-| 写范围 | 仅 `sdk/python/`、本文档、README/看板等文档；**不修改** `graph_engine/`（除 HTTP 面补齐检索端点）、`proto/` |
-| 依赖 | `httpx`（传输）+ `ikc-sdk-lib==0.8.3`（DTO 形状单一来源，其自身依赖 pydantic）；不引入 fastapi/typer，不 import 服务端内部模块 |
+| 写范围 | 本轮同时完成 Graph 引擎面共享契约归位：纯 DTO / schema / merge / constraints / Celery 载荷进入 `ikc-sdk-lib`，本仓保留 application、抽取、存储、五面协议与 worker 装配 |
+| 依赖 | `httpx`（传输）+ `ikc-sdk-lib==0.36.0`（DTO 与 Celery 载荷形状单一来源，其自身依赖 pydantic）；不引入 fastapi/typer，不 import 服务端内部模块 |
 | 命名 | dist 名 `semantica-graph-sdk`，import 名 `semantica_graph_sdk`，与服务端包 `graph_engine` 区分 |
 | 耦合面 | 仅 HTTP 协议：路径 `/api/v1/graph/*`、统一响应壳（`{traceId,errCode,errMsg,data}`）、
   错误码（`0 / 200001 / 200404 / 200409 / 200500`）、Header 约定（`X-Trace-Id`） |
@@ -47,7 +47,7 @@ sdk/python/
   README.md               # SDK 使用说明（安装 / 快速开始 / 环境变量 / 联调冒烟）
   semantica_graph_sdk/
     __init__.py           # 导出 GraphEngineClient / AsyncGraphEngineClient / 异常 / 模型
-    _version.py           # SDK 版本号（0.1.2）
+    _version.py           # SDK 版本号（0.1.3）
     _bootstrap.py         # client_from_env / async_client_from_env：环境变量 → 客户端
     client.py             # 主客户端 + graphs/jobs 域子客户端 + raw 逃生口 + fetch_openapi/health
     async_client.py       # 异步客户端（httpx.AsyncClient），领域方法同同步客户端
@@ -123,6 +123,9 @@ client = GraphEngineClient(
 | `SearchHit` / `SearchData` | `GET .../search` | `id / kind / type / name / docId / score / confidence / evidence`；`semantica/total/reason/hits[]` |
 | `IndexStatusData` | `GET .../index-status` | `semantica / backend / reason` |
 | `JobData` / `JobListData` | `POST .../build?async`、`/jobs/*` | `jobId / graphId / task / status / payload / result / error`，附 `finished` 属性 |
+
+> 兼容层：以上中文类名是历史 SDK API，现均重导出为 `ikc_sdk.core.models.graph_engine` 的
+> `GraphEngine*` 同名语义模型（如 `JobData → GraphEngineJobView`）；字段以共享契约为准，本仓不另维护清单。
 
 ## 5. 方法总览
 
@@ -206,7 +209,8 @@ MCP/application 层能力）：
 
 ## 9. 发布与版本
 
-- 版本：SDK `0.1.2`，与服务端 `graph-engine 0.3.0` 独立演进（SDK 语义版本随 HTTP 契约变化）。
+- 版本：SDK `0.1.3`，与服务端 `graph-engine 0.3.1` 独立演进（SDK 语义版本随 HTTP 契约变化）；
+  PyPI 现有 SDK 版本为 0.1.2，0.1.3 发布待授权。
 - 打包：`sdk/python/pyproject.toml`（setuptools，`packages.find include = ["semantica_graph_sdk*"]`）。
 - 安装：`pip install sdk/python`（仓库内）；后续如需对外发布，走 PyPI（与 openwiki-server-sdk 同流程）。
 - 兼容性：新增模型字段向后兼容（未知字段进 `extra`）；错误码新增时映射为 `GraphEngineBusinessError`，
@@ -216,7 +220,7 @@ MCP/application 层能力）：
 
 ```bash
 # SDK 自测（httpx.MockTransport，无需起服务）
-cd sdk/python && PYTHONPATH=. python -m pytest tests -q     # 52 passed
+cd sdk/python && PYTHONPATH=. python -m pytest tests -q     # 58 passed
 
 # 服务端全量回归
 .venv/bin/python -m pytest tests -q

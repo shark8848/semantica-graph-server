@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import pytest
 
 from graph_engine.adapters import core_writeback
+from ikc_sdk.core.models.graph_engine import GraphEntityWriteItem, GraphRelationWriteItem
 
 
 class _Stub:
@@ -136,12 +137,12 @@ def test_write_assets_contract_and_payload(stub) -> None:
     }
     assert body["engine"] == "semantica-graph-server" and body["engineVersion"]
     entity = body["entities"][0]
-    assert set(entity) <= set(core_writeback._ENTITY_FIELDS)
+    assert set(entity) <= set(GraphEntityWriteItem.model_fields)
     assert {"type", "name", "evidence"} <= set(entity)
     # 本地字段不外投（entityId/normalizedName/status/时间戳由 core 侧决定）
     assert "entityId" not in entity and "normalizedName" not in entity
     relation = body["relations"][0]
-    assert set(relation) <= set(core_writeback._RELATION_FIELDS)
+    assert set(relation) <= set(GraphRelationWriteItem.model_fields)
     assert relation["sourceEntityId"] == "ent_1" and relation["targetEntityId"] == "ent_2"
 
 

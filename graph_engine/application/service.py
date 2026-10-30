@@ -11,7 +11,7 @@ from typing import Any
 from ikc_sdk.core.api.graph.edges import GraphEdgesResponse
 from ikc_sdk.core.api.graph.nodes import GraphNodesResponse
 from ikc_sdk.core.api.graph.stat import GraphStatResponse
-from ikc_sdk.core.models.task import EngineJobView
+from ikc_sdk.core.models.graph_engine import GraphEngineJobView
 from ikc_sdk.core.models.ontology import (
     OntologyCandidateResult,
     OntologyCoverageView,
@@ -103,7 +103,7 @@ def _job_view(job: dict[str, Any]) -> dict[str, Any]:
     外部态经 `engine_status_to_task_status()` 映射后以 `taskStatus` 一并给出，
     供 core / 调度层直接消费；未知字面量 fail-closed 为 FAILED。
     """
-    view = EngineJobView.model_validate(job)
+    view = GraphEngineJobView.model_validate(job)
     payload = view.model_dump(exclude_unset=True)
     payload["taskStatus"] = view.taskStatus.value
     return payload

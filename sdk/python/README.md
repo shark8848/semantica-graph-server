@@ -1,8 +1,9 @@
 # semantica-graph-sdk
 
-Semantica Graph Engine **独立承载服务**（图引擎作为独立进程/容器对外提供）的应用集成 SDK。**v0.1.2**，
-依赖 `httpx`（传输）与 `ikc-sdk-lib==0.18.0`（图谱资产 DTO 的形状单一来源：`EntityView`/`RelationView`/
-`GraphPageResult`/`EngineJobView` 等），与主包 `graph-engine`（服务端）解耦、不 import 服务端模块。
+Semantica Graph Engine **独立承载服务**（图引擎作为独立进程/容器对外提供）的应用集成 SDK。**v0.1.3**，
+依赖 `httpx`（传输）与 `ikc-sdk-lib==0.36.0`（图谱资产与 Graph 引擎面契约的形状单一来源：
+`EntityView`/`RelationView`/`GraphPageResult`/`GraphEngineJobView` 等），与主包 `graph-engine`
+（服务端）解耦、不 import 服务端模块。
 
 DTO 经 sdk 模型校验后序列化：分页壳含 `totalPages`；作业对象 `status` 为引擎本地态，`taskStatus` 为
 映射后的外部态（`SUCCEEDED`/`FAILED`…，未知态 fail-closed=FAILED）；`JobData.finished` 按外部态终态判定。
@@ -12,7 +13,7 @@ DTO 经 sdk 模型校验后序列化：分页壳含 `totalPages`；作业对象 
 ## 安装
 
 ```bash
-pip install "semantica-graph-sdk==0.1.2"     # PyPI: https://pypi.org/project/semantica-graph-sdk/
+pip install "semantica-graph-sdk==0.1.2"     # PyPI 现有版本；0.1.3 待发布
 ```
 
 本地开发调试可 `pip install sdk/python`，测试依赖 `pytest`（`pip install "sdk/python[dev]"`）。

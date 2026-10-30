@@ -28,6 +28,7 @@ portal:
 celery:
   broker: redis://localhost:6379/0
   backend: redis://localhost:6379/0
+  queue: graph_engine
 mcp:
   transport: stdio
 sparql:

@@ -30,6 +30,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from ikc_sdk.core.models.graph_engine import GraphEntityWriteItem, GraphRelationWriteItem
+
 logger = logging.getLogger(__name__)
 
 def _resolve_version(dist: str) -> str:
@@ -57,26 +59,6 @@ ENGINE_VERSION = _resolve_version("graph-engine")
 
 ENGINE_NAME = "semantica-graph-server"
 
-# core 契约字段（extra=forbid）：本地字段（entityId/graphId/status/时间戳/normalizedName）不外投
-_ENTITY_FIELDS = (
-    "type",
-    "name",
-    "aliases",
-    "properties",
-    "evidence",
-    "confidence",
-    "canonicalConceptId",
-)
-_RELATION_FIELDS = (
-    "type",
-    "sourceEntityId",
-    "targetEntityId",
-    "properties",
-    "evidence",
-    "confidence",
-)
-
-
 def _env(key: str, default: str = "") -> str:
     return (os.environ.get(key) or default).strip()
 
@@ -94,12 +76,12 @@ def writeback_enabled() -> bool:
 
 def entity_payload(record: dict[str, Any]) -> dict[str, Any]:
     """实体记录 → core 回写契约字段。"""
-    return {key: record[key] for key in _ENTITY_FIELDS if key in record}
+    return GraphEntityWriteItem.from_record(record).to_payload()
 
 
 def relation_payload(record: dict[str, Any]) -> dict[str, Any]:
     """关系记录 → core 回写契约字段（两端为实体稳定 ID，core 不再派生）。"""
-    return {key: record[key] for key in _RELATION_FIELDS if key in record}
+    return GraphRelationWriteItem.from_record(record).to_payload()
 
 
 def _post(path: str, payload: dict[str, Any], timeout: float) -> dict[str, Any]:

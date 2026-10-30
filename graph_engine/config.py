@@ -4,6 +4,8 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ikc_sdk.core.queues import QUEUE_GRAPH_ENGINE
+
 
 def _env(key: str, default: str) -> str:
     return os.environ.get(key, default)
@@ -74,6 +76,9 @@ class Settings:
     celery_broker: str = field(default_factory=lambda: _env("GRAPH_ENGINE_CELERY_BROKER", "redis://localhost:6379/0"))
     celery_backend: str = field(default_factory=lambda: _env("GRAPH_ENGINE_CELERY_BACKEND", "redis://localhost:6379/0"))
     celery_enabled: bool = field(default_factory=lambda: _env_bool("GRAPH_ENGINE_CELERY_ENABLED", False))
+    celery_queue: str = field(
+        default_factory=lambda: _env("GRAPH_ENGINE_CELERY_QUEUE", QUEUE_GRAPH_ENGINE)
+    )
     mcp_transport: str = field(default_factory=lambda: _env("GRAPH_ENGINE_MCP_TRANSPORT", "stdio"))
     log_level: str = field(default_factory=lambda: _env("GRAPH_ENGINE_LOG_LEVEL", "INFO"))
     log_center: LogCenterSettings = field(default_factory=LogCenterSettings.from_env)

@@ -26,3 +26,4 @@ SDK 0.1.2：合并 Portal 与富文本规范化后发布（PyPI）	已完成	P2
 Neo4j 存储后端单测（工厂 5 条 + 实图库 3 条）	已完成	P1
 Semantica Explorer 门户接入（上游 explorer：serve portal + Docker/HAProxy 对外入口）	已完成	P1
 本体编辑器画布式交互与 Portal 外观设置（拖拽关联/快捷约束公理/三套主题/左下角设置）	已完成	P1
+Graph 引擎面共享契约归位：DTO / schema / merge / constraints / 六个 Celery 载荷进入 ikc-sdk-lib 0.36.0，独立队列 graph_engine	已完成	P1

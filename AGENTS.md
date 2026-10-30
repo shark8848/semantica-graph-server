@@ -11,9 +11,12 @@ open-ikc 的图谱服务能力可消费本引擎。
 - `docs/解决方案.md` — 设计方案（五面接口、分层、稳定 ID/合并/证据/置信度语义）。
 - `proto/graph/v1/graph.proto` — gRPC 权威契约；`graph_engine/interfaces/grpc_server.py` 为运行时动态 descriptor 实现。
 - `graph_engine/interfaces/` — HTTP / gRPC / Celery / MCP / CLI 五面 + Explorer 门户（`portal_app.py`，
-  复用 `semantica[explorer]`）；共用 `application.GraphEngineService`。
-- `graph_engine/domain/` — 稳定 ID / schema / 合并规则（与 open-ikc 语义兼容）；`constraints.py` 为
-  **抽取约束画像**（P4：人工修正沉淀 —— 别名表 / 类型表 / 黑名单 / few-shot 样例），按图持久化在
+  复用 `semantica[explorer]`）；共用 `application.GraphEngineService`。Celery 任务名 / 队列 / 载荷
+  来自 `ikc_sdk.core.queues` 与 `ikc_sdk.core.models.graph_task`，缺省队列 `graph_engine`。
+- `graph_engine/domain/` — 引擎内部记录与共享规则适配：稳定 ID、schema 校验、合并规则和抽取约束的
+  纯逻辑来自 `ikc_sdk.core.{graph_ids,graph_schema,graph_merge,graph_constraints}`；本层只做兼容包装。
+  `constraints.py` 负责 **抽取约束画像**（P4：人工修正沉淀 —— 别名表 / 类型表 / 黑名单 /
+  few-shot 样例）的引擎侧持久化接线；画像解析与收敛规则由 SDK 提供，按图持久化在
   `graph_constraints`（SQLite 表 / Neo4j `:GraphEngineGraphConstraint`），经 `GET|PUT /graphs/{id}/constraints`
   与构建载荷 `constraints` 读写；`build_from_text` 在派生稳定 ID 之前应用（改名会改 ID，是期望语义），
   `build_from_records` 只做黑名单 + 关系端点级联。
@@ -47,22 +50,22 @@ open-ikc 的图谱服务能力可消费本引擎。
 
 ## Testing Guidelines
 
-- 全量回归：`.venv/bin/python -m pytest tests -q`（**135 passed, 3 skipped**，覆盖 domain/存储/application/五面接口与 Explorer 门户；含本体面 `tests/test_ontology.py` 21 例、门户 `tests/test_portal.py` 6 例）。
+- 全量回归：`.venv/bin/python -m pytest tests -q`（**154 passed, 3 skipped**，覆盖 domain/存储/application/五面接口与 Explorer 门户；含本体面 `tests/test_ontology.py` 21 例、门户 `tests/test_portal.py` 6 例）。
+- 客户端 SDK：`PYTHONPATH=/home/sharkyai/ikc-sdk-lib/src:sdk/python .venv/bin/python -m pytest sdk/python/tests -q`（**58 passed**，含跨仓模型绑定契约）。
 - Docker 改动必须跑 `bash scripts/docker_smoke.sh`（/health、HTTP create+stat、gRPC 经 HAProxy、stats 鉴权、回环隔离、非 root）。
 
 ## 依赖契约（`ikc-sdk-lib`，跨仓归位）
 
 - **pin**：`pyproject.toml`、`requirements.txt` 与 `sdk/python/pyproject.toml` 均以 `==` 精确 pin
-  `ikc-sdk-lib==0.18.0`（2026-10-03 由 `0.12.1` / `0.8.3` 升级：0.18.0 为本体域契约 O-01~O-24 +
-  `260xxx` 稳定码 + `EntityRecord/RelationRecord.canonicalConceptId` 归位；本仓消费的 G8/G2/G3 形状不变，
-  新增消费 `ikc_sdk.core.models.ontology`（候选 / 报告 / 覆盖率 / 导出结果）与
-  `ikc_sdk.core.api.ontology.*` 请求模型）。引擎 venv 用本地 wheel 安装：
-  `.venv/bin/python -m pip install --no-index --no-deps --force-reinstall /home/sharkyai/ikc-sdk-lib/dist/ikc_sdk_lib-0.18.0-py3-none-any.whl`；
+  `ikc-sdk-lib==0.36.0`（新增 Graph 引擎面共享契约：`GraphEngine*` DTO、回写项、schema / merge /
+  constraints 纯规则、六个 Celery 载荷与 `QUEUE_GRAPH_ENGINE`；本体域 O-01~O-24 契约保持不变）。引擎 venv 用本地 wheel 安装：
+  `.venv/bin/python -m pip install --no-index --no-deps --force-reinstall /home/sharkyai/ikc-sdk-lib/dist/ikc_sdk_lib-0.36.0-py3-none-any.whl`；
   升级须同步各处 pin + 契约测试 + 本节/`docs/解决方案.md` 说明。
-- **线缆形状唯一来源**：`ikc_sdk.core.models.graph`（`GraphMeta`/`EntityView`/`RelationView`/
-  `GraphPageResult`/`GraphPath`/`TypeCount`/`SchemaCoverage`）、`ikc_sdk.core.api.graph.*`
-  （G-01~G-05 请求/响应）、`ikc_sdk.core.trace`（23 位 traceId）、`ikc_sdk.core.models.task`
-  （`EngineJobView` + `engine_status_to_task_status`）。**禁止在本仓自维护同形字段清单**；本体面另消费 `ikc_sdk.core.models.ontology`
+- **线缆形状唯一来源**：`ikc_sdk.core.models.graph_engine`（`GraphEngine*` 引擎 DTO / 作业视图 /
+  回写项）、`ikc_sdk.core.models.graph_task`（六个 Celery 载荷）、`ikc_sdk.core.{graph_schema,graph_merge,graph_constraints}`
+  （schema / 合并 / 约束纯规则）、`ikc_sdk.core.models.graph` 与 `ikc_sdk.core.api.graph.*`
+  （北向资产与 G-01~G-05）、`ikc_sdk.core.trace`（23 位 traceId）、`ikc_sdk.core.queues`
+  （`QUEUE_GRAPH_ENGINE` / `GRAPH_ENGINE_TASK_BY_OP`）。**禁止在本仓自维护同形字段清单**；本体面另消费 `ikc_sdk.core.models.ontology`
   （`OntologyCandidate*` / `OntologyIssue` / `OntologyValidationReport` / `OntologyCoverageView` /
   `OntologyExportResult` / 问题码常量）与 `ikc_sdk.core.api.ontology.*` 请求模型。
   以上为**唯一来源，禁止在本仓自维护同形字段清单**。
@@ -71,7 +74,10 @@ open-ikc 的图谱服务能力可消费本引擎。
   不出现在引擎面）；`list_nodes`/`list_edges` 输出含 `totalPages`（契约字段）；作业视图保留引擎本地态
   `status` 并给出映射后的外部态 `taskStatus`（未知态 fail-closed=FAILED）；入口 traceId 按
   `normalize_trace_id` 处理非法值（重新生成，禁止继续透传）。
-- **守护测试**：服务端 `tests/test_sdk_graph_contract.py`、客户端 `sdk/python/tests/test_sdk_binding.py`。
+- **守护测试**：服务端 `tests/test_sdk_graph_contract.py`、客户端 `sdk/python/tests/test_sdk_binding.py`；
+  SDK 契约 `ikc-sdk-lib/tests/test_core_v035.py`。
+- **接口保留**：HTTP / gRPC / Celery / MCP / CLI 五面全部保留并共用 application 层；新增 SDK/Celery
+  归位不删除或冻结任何入口。`sdk/python/semantica_graph_sdk/models/graph.py` 仅作旧类名兼容重导出。
 
 ## GitHub Projects Sync (PROJ-SEMANTICA-0001)
 

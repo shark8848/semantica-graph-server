@@ -34,7 +34,7 @@ graph-engine graph export graph_xxx
 | --- | --- | --- |
 | HTTP | `graph-engine serve http` | FastAPI，`/api/v1/graph/*`，envelope 对齐 open-ikc |
 | gRPC | `graph-engine serve grpc` | `graph.v1.GraphService`，动态 descriptor 实现（离线无 grpc-tools 环境） |
-| Celery | `graph-engine serve worker` | 任务 `graph_engine.build / merge / deprecate_doc / export`，broker 默认 redis |
+| Celery | `graph-engine serve worker` | 任务 `graph_engine.build / merge / deprecate_doc / export / ontology_candidates / ontology_validate_graph`，缺省队列 `graph_engine`，broker 默认 redis |
 | MCP | `graph-engine serve mcp` | stdio JSON-RPC，`initialize / tools/list / tools/call` |
 | CLI | `graph-engine ...` | typer，退出码 0/1/6 约定同 open-ikc `ikc` |
 | Portal | `graph-engine serve portal` | Semantica Knowledge Explorer（React + FastAPI），默认 `127.0.0.1:18011` |
@@ -61,8 +61,8 @@ graph-engine graph export graph_xxx
 
 ## Python SDK
 
-应用侧集成推荐直接用 SDK（`sdk/python`，独立打包 `semantica-graph-sdk` v0.1.2，依赖 `httpx` + `ikc-sdk-lib`；
-已发布 PyPI：`pip install "semantica-graph-sdk==0.1.2"`）：
+应用侧集成推荐直接用 SDK（`sdk/python`，本地版本 `semantica-graph-sdk` v0.1.3，依赖 `httpx` + `ikc-sdk-lib==0.36.0`；
+PyPI 现有版本仍为 0.1.2，0.1.3 发布待授权）：
 
 ```python
 from semantica_graph_sdk import GraphEngineClient
@@ -76,15 +76,20 @@ with GraphEngineClient("http://127.0.0.1:18010") as client:
 - 设计文档：`docs/独立承载服务与SDK集成设计.md`；使用说明：`sdk/python/README.md`
 - 覆盖 `graphs`（CRUD/建图合并/统计/查询/路径/分析/导出/SPARQL/检索）与 `jobs`（run/get/list/wait），
   同步 + 异步双客户端，统一 envelope/错误码/traceId 语义。
+- 共享契约归位：graphSchema 校验、实体/关系合并、抽取约束、`GraphEngine*` DTO、回写项与六个
+  Celery 载荷来自 `ikc_sdk.core`；本仓只保留 application 用例、抽取、存储与五面协议实现。
 - 自测：`cd sdk/python && PYTHONPATH=. python -m pytest tests -q`；联调：`python sdk/python/examples/quickstart.py`
 
 ## 核心设计
 
 - 分层：`interfaces`（五面 + Portal）→ `application.GraphEngineService`（用例）→ `domain`（稳定 ID/schema/合并规则）→ `persistence`（存储后端：**缺省 Neo4j**，`GRAPH_ENGINE_STORE_BACKEND=sqlite` 回 SQLite）+ `adapters`（semantica）。
-- 线缆形状单一来源：`ikc-sdk-lib==0.8.3`（`ikc_sdk.core.models.graph` 图谱资产 / `core.api.graph.*` G 域接口 /
-  `core.trace` 23 位 traceId / `EngineJobView` 作业视图与状态映射）——引擎只做「行 → 视图」映射与校验，
+- 线缆形状单一来源：`ikc-sdk-lib==0.36.0`（`ikc_sdk.core.models.graph_engine` 引擎 DTO /
+  `core.models.graph_task` Celery 载荷 / `core.{graph_schema,graph_merge,graph_constraints}` 纯规则 /
+  `core.api.graph.*` G 域接口 / `core.trace` 23 位 traceId）——引擎只做「行 → 视图」映射与校验，
   分页壳含 `totalPages`，作业视图保留本地态 `status` 并给出外态 `taskStatus`（契约测试守护）。
 - 五面共用同一 application 层，语义一致；`async=true` 建图登记 job 后由 Celery worker 执行。
+  Celery 缺省队列为 `graph_engine`（与 OpenWiki 的 `openwiki_server` 独立）；任务名 / 队列 / 载荷
+  分别来自 `graph_engine` 常量与 `GraphTaskPayload`，生产方不得手写裸字符串。
   终态由 `celery_app._run_job` 统一回写：成功 `success` + `result`，失败 `failed` + `error`
   （异常仍向上抛）——只在成功时回写会让失败作业停在 `pending`。
 - 稳定 ID 与增量合并/证据/置信度/schema 覆盖率语义**兼容 open-ikc 现有实现**，可零成本替换其进程内 `GraphStore`。

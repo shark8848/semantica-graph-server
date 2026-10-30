@@ -406,3 +406,29 @@ def test_celery_dispatch_job_enabled_eager_success(tmp_path, monkeypatch):
     finally:
         celery_app.conf.task_always_eager = previous_eager
     assert rt_svc.get_job(job["jobId"])["status"] == "success"
+
+
+def test_celery_dispatch_uses_graph_engine_queue(monkeypatch):
+    """Graph 必须使用独立队列，且生产方与 worker 默认队列同源。"""
+    from graph_engine.interfaces import celery_app as module
+    from ikc_sdk.core.queues import QUEUE_GRAPH_ENGINE, TASK_GRAPH_ENGINE_BUILD
+
+    monkeypatch.setenv("GRAPH_ENGINE_CELERY_ENABLED", "1")
+    captured: dict = {}
+
+    class _Task:
+        def apply_async(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setitem(module.celery_app.tasks, TASK_GRAPH_ENGINE_BUILD, _Task())
+    assert module.dispatch_job(
+        "job-1",
+        "graph-1",
+        "build",
+        {"entities": [{"name": "Alice", "type": "person"}], "docId": "d1"},
+    ) is True
+    assert QUEUE_GRAPH_ENGINE == "graph_engine"
+    assert module.celery_app.conf.task_default_queue == QUEUE_GRAPH_ENGINE
+    assert captured["queue"] == QUEUE_GRAPH_ENGINE
+    assert captured["kwargs"]["graph_id"] == "graph-1"
+    assert captured["kwargs"]["job_id"] == "job-1"

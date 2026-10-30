@@ -12,6 +12,16 @@ import logging
 from typing import Any, Callable
 
 from ikc_sdk.celery import CeleryFactory
+from ikc_sdk.core.models.graph_task import validate_graph_task_payload
+from ikc_sdk.core.queues import (
+    GRAPH_ENGINE_TASK_BY_OP,
+    TASK_GRAPH_ENGINE_BUILD,
+    TASK_GRAPH_ENGINE_DEPRECATE_DOC,
+    TASK_GRAPH_ENGINE_EXPORT,
+    TASK_GRAPH_ENGINE_MERGE,
+    TASK_GRAPH_ENGINE_ONTOLOGY_CANDIDATES,
+    TASK_GRAPH_ENGINE_ONTOLOGY_VALIDATE_GRAPH,
+)
 
 from ..config import Settings
 from ..runtime import get_service
@@ -38,6 +48,7 @@ celery_app.conf.update(
     task_track_started=True,
     timezone="UTC",
     enable_utc=True,
+    task_default_queue=_settings.celery_queue,
 )
 
 
@@ -59,7 +70,7 @@ def _run_job(job_id: str, run: Callable[[], dict[str, Any]]) -> dict[str, Any]:
     return result
 
 
-@celery_app.task(name="graph_engine.build")
+@celery_app.task(name=TASK_GRAPH_ENGINE_BUILD)
 def build_task(
     graph_id: str,
     entities: list[dict[str, Any]] | None = None,
@@ -101,7 +112,7 @@ def build_task(
     )
 
 
-@celery_app.task(name="graph_engine.merge")
+@celery_app.task(name=TASK_GRAPH_ENGINE_MERGE)
 def merge_task(
     graph_id: str,
     entities: list[dict[str, Any]] | None = None,
@@ -119,21 +130,21 @@ def merge_task(
     )
 
 
-@celery_app.task(name="graph_engine.deprecate_doc")
+@celery_app.task(name=TASK_GRAPH_ENGINE_DEPRECATE_DOC)
 def deprecate_doc_task(graph_id: str, doc_id: str, job_id: str = "") -> dict[str, Any]:
     """按 docId 增量废弃任务。"""
     svc = get_service()
     return _run_job(job_id, lambda: svc.deprecate_doc(graph_id, doc_id=doc_id))
 
 
-@celery_app.task(name="graph_engine.export")
+@celery_app.task(name=TASK_GRAPH_ENGINE_EXPORT)
 def export_task(graph_id: str, format: str = "jsonl", job_id: str = "") -> dict[str, Any]:
     """导出任务。"""
     svc = get_service()
     return _run_job(job_id, lambda: svc.export(graph_id, format=format))
 
 
-@celery_app.task(name="graph_engine.ontology_candidates")
+@celery_app.task(name=TASK_GRAPH_ENGINE_ONTOLOGY_CANDIDATES)
 def ontology_candidates_task(
     graph_id: str,
     ontology_id: str = "",
@@ -150,7 +161,7 @@ def ontology_candidates_task(
     )
 
 
-@celery_app.task(name="graph_engine.ontology_validate_graph")
+@celery_app.task(name=TASK_GRAPH_ENGINE_ONTOLOGY_VALIDATE_GRAPH)
 def ontology_validate_graph_task(
     graph_id: str,
     payload: dict[str, Any] | None = None,
@@ -187,8 +198,11 @@ def dispatch_job(
     且未启用时绝不连接 broker（本地无 Redis 也不报错/挂起）。
     """
     payload = dict(payload or {})
+    task_name = GRAPH_ENGINE_TASK_BY_OP.get(task)
+    if task_name is None:
+        logger.warning("未知 Celery job task：%s（job_id=%s），跳过投递", task, job_id)
+        return False
     if task in ("build", "build_text"):
-        task_fn = build_task
         if task == "build_text":
             task_kwargs = {
                 "text": str(payload.get("text") or ""),
@@ -206,36 +220,39 @@ def dispatch_job(
                 "constraints": payload.get("constraints") or None,
             }
     elif task == "merge":
-        task_fn = merge_task
         task_kwargs = {
             "entities": payload.get("entities") or [],
             "relations": payload.get("relations") or [],
             "doc_id": str(payload.get("docId") or ""),
         }
     elif task == "deprecate_doc":
-        task_fn = deprecate_doc_task
         task_kwargs = {"doc_id": str(payload.get("docId") or "")}
     elif task == "export":
-        task_fn = export_task
         task_kwargs = {"format": str(payload.get("format") or "jsonl")}
     elif task == "ontology_candidates":
-        task_fn = ontology_candidates_task
         task_kwargs = {
             "ontology_id": str(payload.get("ontologyId") or ""),
             "max_classes": int(payload.get("maxClasses") or 40),
         }
     elif task == "ontology_validate_graph":
-        task_fn = ontology_validate_graph_task
         task_kwargs = {
             "payload": payload,
             "max_issues": int(payload.get("maxIssues") or 200),
         }
-    else:
-        logger.warning("未知 Celery job task：%s（job_id=%s），跳过投递", task, job_id)
+    settings = Settings()
+    if not settings.celery_enabled:
         return False
-    if not Settings().celery_enabled:
+    try:
+        task_payload = validate_graph_task_payload(
+            task, {"graph_id": graph_id, **task_kwargs, "job_id": job_id}
+        )
+    except ValueError as exc:
+        logger.warning("Celery job 载荷非法：%s（job_id=%s）：%s", task, job_id, exc)
         return False
-    task_fn.apply_async(args=[graph_id], kwargs={**task_kwargs, "job_id": job_id})
+    celery_app.tasks[task_name].apply_async(
+        kwargs=task_payload.to_kwargs(),
+        queue=settings.celery_queue,
+    )
     return True
 
 
