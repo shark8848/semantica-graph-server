@@ -1,0 +1,329 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1900" height="1240" viewBox="0 0 1900 1240" font-family="'PingFang SC','Noto Sans CJK SC','Microsoft YaHei',sans-serif">
+  <defs>
+    <linearGradient id="gSteel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7d9db8"/><stop offset="1" stop-color="#5c7f9c"/>
+    </linearGradient>
+    <linearGradient id="gBlue" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4a7fae"/><stop offset="1" stop-color="#356189"/>
+    </linearGradient>
+    <linearGradient id="gTeal" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3f8f83"/><stop offset="1" stop-color="#2f6f66"/>
+    </linearGradient>
+    <linearGradient id="gIndigo" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#566b85"/><stop offset="1" stop-color="#3c4d64"/>
+    </linearGradient>
+    <linearGradient id="gCopper" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#b3835a"/><stop offset="1" stop-color="#8d6139"/>
+    </linearGradient>
+    <linearGradient id="gSlate" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#64748b"/><stop offset="1" stop-color="#475569"/>
+    </linearGradient>
+    <linearGradient id="gDeepSlate" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#475569"/><stop offset="1" stop-color="#334155"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#3c4d64"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1900" height="1240" fill="#f7f9fb"/>
+  <text x="750" y="40" text-anchor="middle" font-size="24" font-weight="bold" fill="#1f2d3d">Semantica Graph Engine · 引擎框架图</text>
+  <text x="750" y="64" text-anchor="middle" font-size="13" fill="#475569">把 semantica 0.6.5 封装为独立图服务：五面协议 · 单一应用用例 · open-ikc 兼容域规则 · 守卫式适配 · 双后端持久化（graph-engine 0.2.0）</text>
+
+  <!-- ============ Band 1：调用方与集成面 ============ -->
+  <g>
+    <rect x="40" y="88" width="1420" height="130" rx="12" fill="#eef3f7" stroke="#7d9db8" stroke-width="1.5"/>
+    <text x="60" y="110" font-size="13" font-weight="bold" fill="#5c7f9c">调用方与集成面</text>
+    <g>
+      <rect x="60" y="120" width="320" height="84" rx="12" fill="url(#gSteel)"/>
+      <text x="220" y="148" text-anchor="middle" font-size="14" font-weight="bold" fill="#ffffff">open-ikc / ikc-core-service</text>
+      <text x="220" y="168" text-anchor="middle" font-size="11.5" fill="#e8eff5">HTTP · gRPC 消费图谱 G 域能力</text>
+      <text x="220" y="186" text-anchor="middle" font-size="11.5" fill="#e8eff5">构建载荷下发约束画像</text>
+
+      <rect x="405" y="120" width="320" height="84" rx="12" fill="url(#gSteel)"/>
+      <text x="565" y="148" text-anchor="middle" font-size="14" font-weight="bold" fill="#ffffff">AI Agent / MCP Client</text>
+      <text x="565" y="168" text-anchor="middle" font-size="11.5" fill="#e8eff5">stdio JSON-RPC 工具调用</text>
+      <text x="565" y="186" text-anchor="middle" font-size="11.5" fill="#e8eff5">28 个工具与 HTTP 语义一致</text>
+
+      <rect x="750" y="120" width="320" height="84" rx="12" fill="url(#gSteel)"/>
+      <text x="910" y="148" text-anchor="middle" font-size="14" font-weight="bold" fill="#ffffff">开发者 / 运维</text>
+      <text x="910" y="168" text-anchor="middle" font-size="11.5" fill="#e8eff5">graph-engine CLI（typer）</text>
+      <text x="910" y="186" text-anchor="middle" font-size="11.5" fill="#e8eff5">退出码 0/1/6 对齐 open-ikc</text>
+
+      <rect x="1095" y="120" width="345" height="84" rx="12" fill="url(#gSteel)"/>
+      <text x="1267" y="148" text-anchor="middle" font-size="14" font-weight="bold" fill="#ffffff">应用集成 SDK</text>
+      <text x="1267" y="168" text-anchor="middle" font-size="11.5" fill="#e8eff5">GraphEngineClient / AsyncGraphEngineClient</text>
+      <text x="1267" y="186" text-anchor="middle" font-size="11.5" fill="#e8eff5">httpx · client_from_env · CallerIdentity</text>
+    </g>
+  </g>
+  <line x1="750" y1="218" x2="750" y2="236" stroke="#3c4d64" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- ============ Band 2：协议面层 interfaces ============ -->
+  <g>
+    <rect x="40" y="238" width="1420" height="150" rx="12" fill="#ecf2f8" stroke="#4a7fae" stroke-width="1.5"/>
+    <text x="60" y="260" font-size="13" font-weight="bold" fill="#356189">协议面层 · graph_engine/interfaces（五面共用同一 application，语义一致）</text>
+    <g>
+      <rect x="60" y="270" width="262" height="104" rx="12" fill="url(#gBlue)"/>
+      <text x="191" y="298" text-anchor="middle" font-size="14" font-weight="bold" fill="#ffffff">HTTP · FastAPI</text>
+      <text x="191" y="318" text-anchor="middle" font-size="11.5" fill="#e3ecf5">/api/v1/graph/* · 33 条路由</text>
+      <text x="191" y="336" text-anchor="middle" font-size="11.5" fill="#e3ecf5">envelope 对齐 open-ikc</text>
+      <text x="191" y="354" text-anchor="middle" font-size="11.5" fill="#e3ecf5">/health · /ready 探针</text>
+
+      <rect x="342" y="270" width="262" height="104" rx="12" fill="url(#gBlue)"/>
+      <text x="473" y="298" text-anchor="middle" font-size="14" font-weight="bold" fill="#ffffff">gRPC</text>
+      <text x="473" y="318" text-anchor="middle" font-size="11.5" fill="#e3ecf5">graph.v1.GraphService · 24 RPC</text>
+      <text x="473" y="336" text-anchor="middle" font-size="11.5" fill="#e3ecf5">运行时动态 descriptor</text>
+      <text x="473" y="354" text-anchor="middle" font-size="11.5" fill="#e3ecf5">proto 为权威契约</text>
+
+      <rect x="624" y="270" width="262" height="104" rx="12" fill="url(#gBlue)"/>
+      <text x="755" y="298" text-anchor="middle" font-size="14" font-weight="bold" fill="#ffffff">Celery Worker</text>
+      <text x="755" y="318" text-anchor="middle" font-size="11.5" fill="#e3ecf5">6 类任务：build / merge /</text>
+      <text x="755" y="336" text-anchor="middle" font-size="11.5" fill="#e3ecf5">deprecate_doc / export /</text>
+      <text x="755" y="354" text-anchor="middle" font-size="11.5" fill="#e3ecf5">ontology_candidates / validate</text>
+
+      <rect x="906" y="270" width="262" height="104" rx="12" fill="url(#gBlue)"/>
+      <text x="1037" y="298" text-anchor="middle" font-size="14" font-weight="bold" fill="#ffffff">MCP Server</text>
+      <text x="1037" y="318" text-anchor="middle" font-size="11.5" fill="#e3ecf5">stdio JSON-RPC 最小实现</text>
+      <text x="1037" y="336" text-anchor="middle" font-size="11.5" fill="#e3ecf5">initialize / tools/list /</text>
+      <text x="1037" y="354" text-anchor="middle" font-size="11.5" fill="#e3ecf5">tools/call</text>
+
+      <rect x="1188" y="270" width="252" height="104" rx="12" fill="url(#gBlue)"/>
+      <text x="1314" y="298" text-anchor="middle" font-size="14" font-weight="bold" fill="#ffffff">CLI · typer</text>
+      <text x="1314" y="318" text-anchor="middle" font-size="11.5" fill="#e3ecf5">serve http|grpc|mcp|worker</text>
+      <text x="1314" y="336" text-anchor="middle" font-size="11.5" fill="#e3ecf5">create / build / stat / nodes /</text>
+      <text x="1314" y="354" text-anchor="middle" font-size="11.5" fill="#e3ecf5">sparql / ontology-* 等</text>
+    </g>
+  </g>
+  <line x1="750" y1="388" x2="750" y2="406" stroke="#3c4d64" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- ============ Band 3：应用层 application ============ -->
+  <g>
+    <rect x="40" y="408" width="1420" height="120" rx="12" fill="#eaf4f2" stroke="#3f8f83" stroke-width="1.5"/>
+    <text x="60" y="430" font-size="13" font-weight="bold" fill="#2f6f66">应用层 · graph_engine/application</text>
+    <rect x="60" y="440" width="1380" height="76" rx="12" fill="url(#gTeal)"/>
+    <text x="750" y="463" text-anchor="middle" font-size="14" font-weight="bold" fill="#ffffff">GraphEngineService —— 五面共用的用例编排（async=1 登记 job，终态由 _run_job 统一回写）</text>
+    <g font-size="11.5" fill="#235049" text-anchor="middle">
+      <rect x="78" y="476" width="160" height="30" rx="8" fill="#dcebe8"/><text x="158" y="495">图谱 CRUD · schema 校验</text>
+      <rect x="250" y="476" width="160" height="30" rx="8" fill="#dcebe8"/><text x="330" y="495">build · merge · 废弃</text>
+      <rect x="422" y="476" width="160" height="30" rx="8" fill="#dcebe8"/><text x="502" y="495">stat · 邻域 · 路径</text>
+      <rect x="594" y="476" width="160" height="30" rx="8" fill="#dcebe8"/><text x="674" y="495">检索 · SPARQL · 导出</text>
+      <rect x="766" y="476" width="160" height="30" rx="8" fill="#dcebe8"/><text x="846" y="495">本体面 O-21 ~ O-24</text>
+      <rect x="938" y="476" width="160" height="30" rx="8" fill="#dcebe8"/><text x="1018" y="495">作业登记 / 执行 / 查询</text>
+      <rect x="1110" y="476" width="160" height="30" rx="8" fill="#dcebe8"/><text x="1190" y="495">约束画像读写</text>
+      <rect x="1282" y="476" width="140" height="30" rx="8" fill="#dcebe8"/><text x="1352" y="495">行 → 视图映射</text>
+    </g>
+  </g>
+  <line x1="750" y1="528" x2="750" y2="546" stroke="#3c4d64" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- ============ Band 4：领域层 domain ============ -->
+  <g>
+    <rect x="40" y="548" width="1420" height="130" rx="12" fill="#eef1f6" stroke="#566b85" stroke-width="1.5"/>
+    <text x="60" y="570" font-size="13" font-weight="bold" fill="#3c4d64">领域层 · graph_engine/domain（稳定 ID / 合并 / 证据语义与 open-ikc 兼容，可零成本替换其进程内 GraphStore）</text>
+    <g>
+      <rect x="60" y="580" width="214" height="86" rx="12" fill="url(#gIndigo)"/>
+      <text x="167" y="606" text-anchor="middle" font-size="13.5" font-weight="bold" fill="#ffffff">ids · 稳定 ID</text>
+      <text x="167" y="625" text-anchor="middle" font-size="11" fill="#e2e8f0">graph_/ent_/rel_ + sha1</text>
+      <text x="167" y="642" text-anchor="middle" font-size="11" fill="#e2e8f0">名称归一化 · 跨系统一致</text>
+
+      <rect x="290" y="580" width="214" height="86" rx="12" fill="url(#gIndigo)"/>
+      <text x="397" y="606" text-anchor="middle" font-size="13.5" font-weight="bold" fill="#ffffff">schema · 校验</text>
+      <text x="397" y="625" text-anchor="middle" font-size="11" fill="#e2e8f0">entity/relationTypes</text>
+      <text x="397" y="642" text-anchor="middle" font-size="11" fill="#e2e8f0">未声明类型 200001 拒绝</text>
+
+      <rect x="520" y="580" width="214" height="86" rx="12" fill="url(#gIndigo)"/>
+      <text x="627" y="606" text-anchor="middle" font-size="13.5" font-weight="bold" fill="#ffffff">merge · 增量合并</text>
+      <text x="627" y="625" text-anchor="middle" font-size="11" fill="#e2e8f0">别名并集 · 证据去重</text>
+      <text x="627" y="642" text-anchor="middle" font-size="11" fill="#e2e8f0">置信度取大 · 只收敛不膨胀</text>
+
+      <rect x="750" y="580" width="214" height="86" rx="12" fill="url(#gIndigo)"/>
+      <text x="857" y="606" text-anchor="middle" font-size="13.5" font-weight="bold" fill="#ffffff">constraints · 约束画像</text>
+      <text x="857" y="625" text-anchor="middle" font-size="11" fill="#e2e8f0">改名 / 黑名单 / few-shot</text>
+      <text x="857" y="642" text-anchor="middle" font-size="11" fill="#e2e8f0">在派生稳定 ID 之前生效</text>
+
+      <rect x="980" y="580" width="214" height="86" rx="12" fill="url(#gIndigo)"/>
+      <text x="1087" y="606" text-anchor="middle" font-size="13.5" font-weight="bold" fill="#ffffff">ontology · 本体</text>
+      <text x="1087" y="625" text-anchor="middle" font-size="11" fill="#e2e8f0">定义归一 · 实例体检</text>
+      <text x="1087" y="642" text-anchor="middle" font-size="11" fill="#e2e8f0">候选聚合（D6 只产候选）</text>
+
+      <rect x="1210" y="580" width="230" height="86" rx="12" fill="url(#gIndigo)"/>
+      <text x="1325" y="606" text-anchor="middle" font-size="13.5" font-weight="bold" fill="#ffffff">models · errors</text>
+      <text x="1325" y="625" text-anchor="middle" font-size="11" fill="#e2e8f0">引擎内部记录类型</text>
+      <text x="1325" y="642" text-anchor="middle" font-size="11" fill="#e2e8f0">2xxxxx / 260xxx 错误码</text>
+    </g>
+  </g>
+  <line x1="750" y1="678" x2="750" y2="696" stroke="#3c4d64" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- ============ Band 5：适配层 adapters ============ -->
+  <g>
+    <rect x="40" y="698" width="1420" height="130" rx="12" fill="#f7f1ea" stroke="#b3835a" stroke-width="1.5"/>
+    <text x="60" y="720" font-size="13" font-weight="bold" fill="#8d6139">适配层 · graph_engine/adapters（全部守卫式导入：重依赖缺失标 metadata.semantica=false，不阻断核心链路）</text>
+    <g>
+      <rect x="60" y="730" width="184" height="86" rx="12" fill="url(#gCopper)"/>
+      <text x="152" y="756" text-anchor="middle" font-size="13" font-weight="bold" fill="#ffffff">semantica</text>
+      <text x="152" y="775" text-anchor="middle" font-size="10.5" fill="#f2e8dd">GraphBuilder / Analyzer</text>
+      <text x="152" y="792" text-anchor="middle" font-size="10.5" fill="#f2e8dd">exporters · 可整体关闭</text>
+
+      <rect x="258" y="730" width="184" height="86" rx="12" fill="url(#gCopper)"/>
+      <text x="350" y="756" text-anchor="middle" font-size="13" font-weight="bold" fill="#ffffff">llm</text>
+      <text x="350" y="775" text-anchor="middle" font-size="10.5" fill="#f2e8dd">实体抽取增强</text>
+      <text x="350" y="792" text-anchor="middle" font-size="10.5" fill="#f2e8dd">默认关闭 · 无凭据确定降级</text>
+
+      <rect x="456" y="730" width="184" height="86" rx="12" fill="url(#gCopper)"/>
+      <text x="548" y="756" text-anchor="middle" font-size="13" font-weight="bold" fill="#ffffff">entities / relations</text>
+      <text x="548" y="775" text-anchor="middle" font-size="10.5" fill="#f2e8dd">markdown 结构术语候选</text>
+      <text x="548" y="792" text-anchor="middle" font-size="10.5" fill="#f2e8dd">同句共现抽关系 · 不联网</text>
+
+      <rect x="654" y="730" width="184" height="86" rx="12" fill="url(#gCopper)"/>
+      <text x="746" y="756" text-anchor="middle" font-size="13" font-weight="bold" fill="#ffffff">rdf</text>
+      <text x="746" y="775" text-anchor="middle" font-size="10.5" fill="#f2e8dd">pyoxigraph 只读 RDF 视图</text>
+      <text x="746" y="792" text-anchor="middle" font-size="10.5" fill="#f2e8dd">SPARQL 白名单 · 超时/行数双护栏</text>
+
+      <rect x="852" y="730" width="184" height="86" rx="12" fill="url(#gCopper)"/>
+      <text x="944" y="756" text-anchor="middle" font-size="13" font-weight="bold" fill="#ffffff">retrieval</text>
+      <text x="944" y="775" text-anchor="middle" font-size="10.5" fill="#f2e8dd">缺省 builtin-lexical 词法召回</text>
+      <text x="944" y="792" text-anchor="middle" font-size="10.5" fill="#f2e8dd">向量后端按 RetrievalBackend 注入</text>
+
+      <rect x="1050" y="730" width="184" height="86" rx="12" fill="url(#gCopper)"/>
+      <text x="1142" y="756" text-anchor="middle" font-size="13" font-weight="bold" fill="#ffffff">ontology</text>
+      <text x="1142" y="775" text-anchor="middle" font-size="10.5" fill="#f2e8dd">owl / turtle / shacl 导出</text>
+      <text x="1142" y="792" text-anchor="middle" font-size="10.5" fill="#f2e8dd">经 semantica · 缺依赖降级 260009</text>
+
+      <rect x="1248" y="730" width="192" height="86" rx="12" fill="url(#gCopper)"/>
+      <text x="1344" y="756" text-anchor="middle" font-size="13" font-weight="bold" fill="#ffffff">core_writeback</text>
+      <text x="1344" y="775" text-anchor="middle" font-size="10.5" fill="#f2e8dd">已决策记录回写 core（唯一写库方）</text>
+      <text x="1344" y="792" text-anchor="middle" font-size="10.5" fill="#f2e8dd">未配 base 即整体关闭 · 失败不阻断</text>
+    </g>
+  </g>
+  <line x1="750" y1="828" x2="750" y2="846" stroke="#3c4d64" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- ============ Band 6：持久化层 persistence ============ -->
+  <g>
+    <rect x="40" y="848" width="1420" height="130" rx="12" fill="#f1f3f5" stroke="#64748b" stroke-width="1.5"/>
+    <text x="60" y="870" font-size="13" font-weight="bold" fill="#475569">持久化层 · graph_engine/persistence（create_store() 按 GRAPH_ENGINE_STORE_BACKEND 选择，连接失败告警降级）</text>
+    <g>
+      <rect x="60" y="880" width="400" height="86" rx="12" fill="url(#gSlate)"/>
+      <text x="260" y="906" text-anchor="middle" font-size="13.5" font-weight="bold" fill="#ffffff">neo4j_store.py —— 缺省后端</text>
+      <text x="260" y="926" text-anchor="middle" font-size="11" fill="#e2e8f0">Neo4j Bolt 镜像落库 · :GraphEngineGraphConstraint / Ontology</text>
+      <text x="260" y="944" text-anchor="middle" font-size="11" fill="#e2e8f0">驱动独立 requirements-neo4j.txt 层</text>
+
+      <rect x="490" y="880" width="400" height="86" rx="12" fill="url(#gSlate)"/>
+      <text x="690" y="906" text-anchor="middle" font-size="13.5" font-weight="bold" fill="#ffffff">sqlite_store.py —— 降级 / 单机</text>
+      <text x="690" y="926" text-anchor="middle" font-size="11" fill="#e2e8f0">六表：graphs · entities · relations · jobs</text>
+      <text x="690" y="944" text-anchor="middle" font-size="11" fill="#e2e8f0">graph_constraints · graph_ontology（WAL）</text>
+
+      <rect x="920" y="880" width="520" height="86" rx="12" fill="url(#gDeepSlate)"/>
+      <text x="1180" y="906" text-anchor="middle" font-size="13.5" font-weight="bold" fill="#ffffff">存储资产口径</text>
+      <text x="1180" y="926" text-anchor="middle" font-size="11" fill="#e2e8f0">图谱元数据与实体/关系记录 · 证据/置信度/别名 · 约束画像按图沉淀</text>
+      <text x="1180" y="944" text-anchor="middle" font-size="11" fill="#e2e8f0">本体编译产物快照（D1：只缓存产物，定义权威在 core）· 作业记录</text>
+    </g>
+  </g>
+  <line x1="750" y1="978" x2="750" y2="996" stroke="#3c4d64" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- ============ Band 7：外部依赖与运行时 ============ -->
+  <g>
+    <rect x="40" y="998" width="1420" height="126" rx="12" fill="#e9edf2" stroke="#475569" stroke-width="1.5"/>
+    <text x="60" y="1020" font-size="13" font-weight="bold" fill="#334155">外部依赖与运行时</text>
+    <g>
+      <rect x="60" y="1030" width="214" height="80" rx="12" fill="url(#gDeepSlate)"/>
+      <text x="167" y="1054" text-anchor="middle" font-size="13" font-weight="bold" fill="#ffffff">semantica 0.6.5</text>
+      <text x="167" y="1073" text-anchor="middle" font-size="10.5" fill="#dbe2ea">知识图谱内核（pip 已装）</text>
+      <text x="167" y="1090" text-anchor="middle" font-size="10.5" fill="#dbe2ea">torch/spacy 等重依赖</text>
+
+      <rect x="290" y="1030" width="214" height="80" rx="12" fill="url(#gDeepSlate)"/>
+      <text x="397" y="1054" text-anchor="middle" font-size="13" font-weight="bold" fill="#ffffff">Neo4j</text>
+      <text x="397" y="1073" text-anchor="middle" font-size="10.5" fill="#dbe2ea">Bolt 7687 · 独立容器</text>
+      <text x="397" y="1090" text-anchor="middle" font-size="10.5" fill="#dbe2ea">7474 Browser</text>
+
+      <rect x="520" y="1030" width="214" height="80" rx="12" fill="url(#gDeepSlate)"/>
+      <text x="627" y="1054" text-anchor="middle" font-size="13" font-weight="bold" fill="#ffffff">Redis</text>
+      <text x="627" y="1073" text-anchor="middle" font-size="10.5" fill="#dbe2ea">Celery broker / result backend</text>
+      <text x="627" y="1090" text-anchor="middle" font-size="10.5" fill="#dbe2ea">单机 / 哨兵模式</text>
+
+      <rect x="750" y="1030" width="214" height="80" rx="12" fill="url(#gDeepSlate)"/>
+      <text x="857" y="1054" text-anchor="middle" font-size="13" font-weight="bold" fill="#ffffff">ikc-core-service</text>
+      <text x="857" y="1073" text-anchor="middle" font-size="10.5" fill="#dbe2ea">POST /internal/graph/build</text>
+      <text x="857" y="1090" text-anchor="middle" font-size="10.5" fill="#dbe2ea">X-Internal-Token 内部鉴权</text>
+
+      <rect x="980" y="1030" width="230" height="80" rx="12" fill="url(#gDeepSlate)"/>
+      <text x="1095" y="1054" text-anchor="middle" font-size="13" font-weight="bold" fill="#ffffff">ikc-sdk-lib 0.18.0</text>
+      <text x="1095" y="1073" text-anchor="middle" font-size="10.5" fill="#dbe2ea">线缆形状单一来源（图谱模型</text>
+      <text x="1095" y="1090" text-anchor="middle" font-size="10.5" fill="#dbe2ea">/ trace / Envelope / EngineJobView）</text>
+
+      <rect x="1230" y="1030" width="210" height="80" rx="12" fill="url(#gDeepSlate)"/>
+      <text x="1335" y="1054" text-anchor="middle" font-size="13" font-weight="bold" fill="#ffffff">Docker + HAProxy</text>
+      <text x="1335" y="1073" text-anchor="middle" font-size="10.5" fill="#dbe2ea">单镜像多组件 · 非 root</text>
+      <text x="1335" y="1090" text-anchor="middle" font-size="10.5" fill="#dbe2ea">18180 / 18151 / 8406</text>
+    </g>
+  </g>
+
+  <!-- ============ 右侧纵列：横切契约与治理 ============ -->
+  <g>
+    <rect x="1480" y="88" width="380" height="1036" rx="12" fill="#eef1f4" stroke="#64748b" stroke-width="1.5"/>
+    <text x="1500" y="110" font-size="13" font-weight="bold" fill="#475569">横切契约与治理（贯穿全部层）</text>
+    <g>
+      <rect x="1500" y="124" width="340" height="112" rx="10" fill="#ffffff" stroke="#cbd5e1"/>
+      <text x="1670" y="147" text-anchor="middle" font-size="12.5" font-weight="bold" fill="#334155">统一响应壳 Envelope</text>
+      <text x="1670" y="168" text-anchor="middle" font-size="11" fill="#475569">{errCode, errMsg, data, traceId}</text>
+      <text x="1670" y="187" text-anchor="middle" font-size="11" fill="#475569">成功 000000 · 业务错误 HTTP 200 + 业务码</text>
+      <text x="1670" y="206" text-anchor="middle" font-size="11" fill="#475569">错误码字面量只在 ikc-sdk-lib 定义</text>
+
+      <rect x="1500" y="248" width="340" height="94" rx="10" fill="#ffffff" stroke="#cbd5e1"/>
+      <text x="1670" y="271" text-anchor="middle" font-size="12.5" font-weight="bold" fill="#334155">链路追踪 traceId</text>
+      <text x="1670" y="292" text-anchor="middle" font-size="11" fill="#475569">23 位纯函数来自 ikc_sdk.core.trace</text>
+      <text x="1670" y="311" text-anchor="middle" font-size="11" fill="#475569">归一后 contextvar 贯穿请求-响应与日志</text>
+      <text x="1670" y="330" text-anchor="middle" font-size="11" fill="#475569">非法值重新生成，禁止继续透传</text>
+
+      <rect x="1500" y="354" width="340" height="94" rx="10" fill="#ffffff" stroke="#cbd5e1"/>
+      <text x="1670" y="377" text-anchor="middle" font-size="12.5" font-weight="bold" fill="#334155">配置 · GRAPH_ENGINE_*</text>
+      <text x="1670" y="398" text-anchor="middle" font-size="11" fill="#475569">环境变量驱动 · 非法值回退默认</text>
+      <text x="1670" y="417" text-anchor="middle" font-size="11" fill="#475569">HTTP 18010 / gRPC 50051（仅回环）</text>
+      <text x="1670" y="436" text-anchor="middle" font-size="11" fill="#475569">engine.example.yaml 仅为样例文档</text>
+
+      <rect x="1500" y="460" width="340" height="94" rx="10" fill="#ffffff" stroke="#cbd5e1"/>
+      <text x="1670" y="483" text-anchor="middle" font-size="12.5" font-weight="bold" fill="#334155">日志 · IKC Log Center</text>
+      <text x="1670" y="504" text-anchor="middle" font-size="11" fill="#475569">单行 JSON（ts/level/logger/trace_id/app）</text>
+      <text x="1670" y="523" text-anchor="middle" font-size="11" fill="#475569">远程投递 GRAPH_ENGINE_LOG_CENTER_*</text>
+      <text x="1670" y="542" text-anchor="middle" font-size="11" fill="#475569">探针不进日志 · worker 子进程重建 handler</text>
+
+      <rect x="1500" y="566" width="340" height="112" rx="10" fill="#ffffff" stroke="#cbd5e1"/>
+      <text x="1670" y="589" text-anchor="middle" font-size="12.5" font-weight="bold" fill="#334155">守卫式降级原则</text>
+      <text x="1670" y="610" text-anchor="middle" font-size="11" fill="#475569">semantica / LLM / RDF / 本体导出缺依赖</text>
+      <text x="1670" y="629" text-anchor="middle" font-size="11" fill="#475569">→ 如实降级标注 meta，核心链路不受影响</text>
+      <text x="1670" y="648" text-anchor="middle" font-size="11" fill="#475569">能力探测一次并缓存</text>
+      <text x="1670" y="667" text-anchor="middle" font-size="11" fill="#475569">Neo4j 不可达 → 告警降级 SQLite</text>
+
+      <rect x="1500" y="690" width="340" height="112" rx="10" fill="#ffffff" stroke="#cbd5e1"/>
+      <text x="1670" y="713" text-anchor="middle" font-size="12.5" font-weight="bold" fill="#334155">契约守护测试</text>
+      <text x="1670" y="734" text-anchor="middle" font-size="11" fill="#475569">服务端 + SDK 双侧契约测试</text>
+      <text x="1670" y="753" text-anchor="middle" font-size="11" fill="#475569">线缆形状唯一来源 = ikc-sdk-lib</text>
+      <text x="1670" y="772" text-anchor="middle" font-size="11" fill="#475569">禁止本仓自维护同形字段清单</text>
+      <text x="1670" y="791" text-anchor="middle" font-size="11" fill="#475569">分页壳 totalPages · taskStatus fail-closed</text>
+
+      <rect x="1500" y="814" width="340" height="112" rx="10" fill="#ffffff" stroke="#cbd5e1"/>
+      <text x="1670" y="837" text-anchor="middle" font-size="12.5" font-weight="bold" fill="#334155">部署与运维</text>
+      <text x="1670" y="858" text-anchor="middle" font-size="11" fill="#475569">对外唯一入口 HAProxy · 只听容器回环</text>
+      <text x="1670" y="877" text-anchor="middle" font-size="11" fill="#475569">离线包 docker save → 传输 → load</text>
+      <text x="1670" y="896" text-anchor="middle" font-size="11" fill="#475569">docker_smoke.sh 八项冒烟断言</text>
+      <text x="1670" y="915" text-anchor="middle" font-size="11" fill="#475569">数据卷 app_data 持久化（engine 共用）</text>
+
+      <rect x="1500" y="938" width="340" height="94" rx="10" fill="#ffffff" stroke="#cbd5e1"/>
+      <text x="1670" y="961" text-anchor="middle" font-size="12.5" font-weight="bold" fill="#334155">分层契约（与 core 的边界）</text>
+      <text x="1670" y="982" text-anchor="middle" font-size="11" fill="#475569">*抽什么*（候选/抽取/合并决策）在引擎</text>
+      <text x="1670" y="1001" text-anchor="middle" font-size="11" fill="#475569">*怎么落地*（计数/日志/审计/废弃）在 core</text>
+      <text x="1670" y="1020" text-anchor="middle" font-size="11" fill="#475569">人工修正是 core 侧事实，下发约束画像回哺</text>
+    </g>
+  </g>
+
+  <!-- ============ 底部图例与脚注 ============ -->
+  <g font-size="12" fill="#334155">
+    <rect x="40" y="1146" width="14" height="12" rx="3" fill="url(#gSteel)"/><text x="60" y="1156">调用方 / SDK</text>
+    <rect x="160" y="1146" width="14" height="12" rx="3" fill="url(#gBlue)"/><text x="180" y="1156">协议面（五面）</text>
+    <rect x="300" y="1146" width="14" height="12" rx="3" fill="url(#gTeal)"/><text x="320" y="1156">应用层</text>
+    <rect x="400" y="1146" width="14" height="12" rx="3" fill="url(#gIndigo)"/><text x="420" y="1156">领域层</text>
+    <rect x="500" y="1146" width="14" height="12" rx="3" fill="url(#gCopper)"/><text x="520" y="1156">适配层</text>
+    <rect x="600" y="1146" width="14" height="12" rx="3" fill="url(#gSlate)"/><text x="620" y="1156">持久化层</text>
+    <rect x="710" y="1146" width="14" height="12" rx="3" fill="url(#gDeepSlate)"/><text x="730" y="1156">外部依赖 / 横切治理</text>
+  </g>
+  <text x="40" y="1186" font-size="11.5" fill="#64748b">主链路：调用方 → 协议面（HTTP/gRPC/Celery/MCP/CLI）→ GraphEngineService 用例编排 → 领域规则（稳定 ID/合并/约束/本体）→ 守卫式适配 → 持久化（缺省 Neo4j，降级 SQLite）。</text>
+  <text x="40" y="1206" font-size="11.5" fill="#64748b">异步链路：async=1 → 登记 job（pending）→ Redis broker → Celery worker 执行 run_job → 终态统一回写（成功 success+result / 失败 failed+error）。权威文档：docs/解决方案.md · proto/graph/v1/graph.proto · docs/功能清单.md。</text>
+</svg>

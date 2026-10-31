@@ -22,3 +22,7 @@ docker/images/*.tgz
 docker/.env
 # 离线构建用预置 wheel（见 docs/本地Docker部署手册.md 2.3）
 docker/wheels/
+
+# 本地会话与 WPS 办公软件同步元数据（不随仓库分发）
+:memory:.ses
+*:WPSSyncID
