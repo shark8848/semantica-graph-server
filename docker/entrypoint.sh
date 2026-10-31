@@ -12,6 +12,8 @@ export GRAPH_ENGINE_PORTAL_PORT="${GRAPH_ENGINE_PORTAL_PORT:-18011}"
 export HAPROXY_STATS_USER="${HAPROXY_STATS_USER:-admin}"
 export HAPROXY_STATS_PASSWORD="${HAPROXY_STATS_PASSWORD:-change-me}"
 GRAPH_ENGINE_CELERY_ENABLED="${GRAPH_ENGINE_CELERY_ENABLED:-0}"
+# 统一 registrar 模式下，HTTP 容器仍负责投递，但不再启动镜像内 worker。
+GRAPH_ENGINE_CELERY_EMBEDDED_WORKER="${GRAPH_ENGINE_CELERY_EMBEDDED_WORKER:-1}"
 export GRAPH_ENGINE_CELERY_BROKER="${GRAPH_ENGINE_CELERY_BROKER:-redis://:1qaz2wsx3edc@host.docker.internal:6379/0}"
 export GRAPH_ENGINE_CELERY_BACKEND="${GRAPH_ENGINE_CELERY_BACKEND:-redis://:1qaz2wsx3edc@host.docker.internal:6379/0}"
 # 图存储后端（缺省 Neo4j）：容器视角缺省指向宿主上的 Neo4j（scripts/docker-run-neo4j.sh 起的）
@@ -84,7 +86,7 @@ PY
 }
 
 CELERY_PID=""
-if [ "${GRAPH_ENGINE_CELERY_ENABLED}" = "1" ]; then
+if [ "${GRAPH_ENGINE_CELERY_ENABLED}" = "1" ] && [ "${GRAPH_ENGINE_CELERY_EMBEDDED_WORKER}" != "0" ]; then
   if celery_broker_ready; then
     echo "[info] Celery broker 可达（$(celery_probe_url)），后台启动 worker"
     graph-engine serve worker &

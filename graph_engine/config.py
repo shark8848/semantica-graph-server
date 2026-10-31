@@ -94,6 +94,27 @@ class Settings:
     retrieval_backend: str = field(
         default_factory=lambda: _env("GRAPH_ENGINE_RETRIEVAL_BACKEND", "builtin")
     )
+    # PyUploadX 文件源：G-06 fileId 模式由 worker 下载正文后抽取
+    pyuploadx_base_url: str = field(
+        default_factory=lambda: _env("PYUPLOADX_BASE_URL", "http://127.0.0.1:8000")
+    )
+    pyuploadx_api_key: str = field(
+        default_factory=lambda: _env("PYUPLOADX_API_KEY", "dev-key")
+    )
+    pyuploadx_bearer_token: str = field(
+        default_factory=lambda: _env("PYUPLOADX_BEARER_TOKEN", "")
+    )
+    pyuploadx_state_dir: str = field(
+        default_factory=lambda: _env("PYUPLOADX_STATE_DIR", "/tmp/pyuploadx-state-graph")
+    )
+    pyuploadx_timeout: float = field(
+        default_factory=lambda: _env_float("PYUPLOADX_TIMEOUT", "30")
+    )
+    graph_source_max_bytes: int = field(
+        default_factory=lambda: _env_int(
+            "GRAPH_ENGINE_SOURCE_MAX_BYTES", str(20 * 1024 * 1024)
+        )
+    )
     neo4j_uri: str = field(
         default_factory=lambda: _env("GRAPH_ENGINE_NEO4J_URI", "bolt://localhost:7687")
     )

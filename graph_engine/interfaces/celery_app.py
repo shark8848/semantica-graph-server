@@ -9,7 +9,7 @@ celery_enabled（GRAPH_ENGINE_CELERY_ENABLED）
 from __future__ import annotations
 
 import logging
-from typing import Any, Callable
+from typing import Any
 
 from ikc_sdk.celery import CeleryFactory
 from ikc_sdk.core.models.graph_task import validate_graph_task_payload
@@ -23,8 +23,8 @@ from ikc_sdk.core.queues import (
     TASK_GRAPH_ENGINE_ONTOLOGY_VALIDATE_GRAPH,
 )
 
+from ..celery_tasks import handlers
 from ..config import Settings
-from ..runtime import get_service
 
 # 模块级快照：仅用于 import 时固定 worker 的 broker/backend；
 # 投递开关 dispatch_job 每次调用重新读取 Settings，以便运行时按环境变量判断。
@@ -52,30 +52,13 @@ celery_app.conf.update(
 )
 
 
-def _run_job(job_id: str, run: Callable[[], dict[str, Any]]) -> dict[str, Any]:
-    """执行任务体并把**终态**回写引擎 job 表（HTTP async / G-07 轮询据此判定）。
-
-    异常必须落 `failed` + `error`：引擎只在成功时回写 job 的话，任务抛异常（如目标图谱不存在）
-    会让作业永远停在 `pending`，调用方只能靠轮询超时猜失败。异常照旧向上抛，Celery 保持
-    标准的 FAILURE 语义。
-    """
-    try:
-        result = run()
-    except Exception as exc:
-        if job_id:
-            get_service().store.update_job(job_id, status="failed", error=str(exc))
-        raise
-    if job_id:
-        get_service().store.update_job(job_id, status="success", result=result)
-    return result
-
-
 @celery_app.task(name=TASK_GRAPH_ENGINE_BUILD)
 def build_task(
     graph_id: str,
     entities: list[dict[str, Any]] | None = None,
     relations: list[dict[str, Any]] | None = None,
     text: str = "",
+    file_id: str = "",
     doc_id: str = "",
     title: str = "",
     llm: bool = False,
@@ -83,7 +66,7 @@ def build_task(
     constraints: dict[str, Any] | None = None,
     schema: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """建图任务：--text 走规则抽取（可开 LLM 增强）；否则走显式记录。
+    """建图任务：--text / file_id 走规则抽取（可开 LLM 增强）；否则走显式记录。
 
     ``constraints``（P4）为随作业载荷下发的抽取约束画像（人工修正沉淀），worker 侧
     与按图沉淀画像合并后生效。
@@ -91,24 +74,18 @@ def build_task(
     ``schema`` 为随作业载荷下发的 graphSchema（core 的**当前权威**值）：抽取按它给实体分类，
     缺省回落图谱创建时的快照。
     """
-    svc = get_service()
-    if text:
-        return _run_job(
-            job_id,
-            lambda: svc.build_from_text(
-                graph_id, text=text, doc_id=doc_id, title=title, llm=llm,
-                constraints=constraints, schema=schema,
-            ),
-        )
-    return _run_job(
-        job_id,
-        lambda: svc.build_from_records(
-            graph_id,
-            entities=entities or [],
-            relations=relations or [],
-            doc_id=doc_id,
-            constraints=constraints,
-        ),
+    return handlers.build(
+        graph_id=graph_id,
+        entities=entities,
+        relations=relations,
+        text=text,
+        file_id=file_id,
+        doc_id=doc_id,
+        title=title,
+        llm=llm,
+        job_id=job_id,
+        constraints=constraints,
+        schema=schema,
     )
 
 
@@ -121,27 +98,25 @@ def merge_task(
     job_id: str = "",
 ) -> dict[str, Any]:
     """增量合并任务。"""
-    svc = get_service()
-    return _run_job(
-        job_id,
-        lambda: svc.merge_records(
-            graph_id, entities=entities or [], relations=relations or [], doc_id=doc_id
-        ),
+    return handlers.merge(
+        graph_id=graph_id,
+        entities=entities,
+        relations=relations,
+        doc_id=doc_id,
+        job_id=job_id,
     )
 
 
 @celery_app.task(name=TASK_GRAPH_ENGINE_DEPRECATE_DOC)
 def deprecate_doc_task(graph_id: str, doc_id: str, job_id: str = "") -> dict[str, Any]:
     """按 docId 增量废弃任务。"""
-    svc = get_service()
-    return _run_job(job_id, lambda: svc.deprecate_doc(graph_id, doc_id=doc_id))
+    return handlers.deprecate_doc(graph_id=graph_id, doc_id=doc_id, job_id=job_id)
 
 
 @celery_app.task(name=TASK_GRAPH_ENGINE_EXPORT)
 def export_task(graph_id: str, format: str = "jsonl", job_id: str = "") -> dict[str, Any]:
     """导出任务。"""
-    svc = get_service()
-    return _run_job(job_id, lambda: svc.export(graph_id, format=format))
+    return handlers.export(graph_id=graph_id, format=format, job_id=job_id)
 
 
 @celery_app.task(name=TASK_GRAPH_ENGINE_ONTOLOGY_CANDIDATES)
@@ -152,12 +127,11 @@ def ontology_candidates_task(
     job_id: str = "",
 ) -> dict[str, Any]:
     """O-23 候选生成为异步作业（大图生成耗时长，复用 G-07 轮询）。"""
-    svc = get_service()
-    return _run_job(
-        job_id,
-        lambda: svc.generate_ontology_candidates(
-            graph_id, ontology_id=ontology_id, max_classes=max_classes
-        ),
+    return handlers.ontology_candidates(
+        graph_id=graph_id,
+        ontology_id=ontology_id,
+        max_classes=max_classes,
+        job_id=job_id,
     )
 
 
@@ -169,10 +143,11 @@ def ontology_validate_graph_task(
     job_id: str = "",
 ) -> dict[str, Any]:
     """O-22 实例级一致性体检异步作业。"""
-    svc = get_service()
-    return _run_job(
-        job_id,
-        lambda: svc.validate_graph_ontology(graph_id, payload=payload or {}, max_issues=max_issues),
+    return handlers.ontology_validate_graph(
+        graph_id=graph_id,
+        payload=payload,
+        max_issues=max_issues,
+        job_id=job_id,
     )
 
 
@@ -206,6 +181,7 @@ def dispatch_job(
         if task == "build_text":
             task_kwargs = {
                 "text": str(payload.get("text") or ""),
+                "file_id": str(payload.get("fileId") or ""),
                 "doc_id": str(payload.get("docId") or ""),
                 "title": str(payload.get("title") or ""),
                 "llm": _flag(payload.get("llm")),

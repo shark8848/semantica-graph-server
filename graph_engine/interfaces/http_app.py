@@ -142,7 +142,7 @@ def create_app(service: Any | None = None) -> FastAPI:
     def build_graph(request: Request, graph_id: str, payload: dict[str, Any]) -> JSONResponse:
         tid = _trace(request)
         if str(payload.get("async") or "").lower() in ("1", "true", "yes"):
-            job_task = "build_text" if payload.get("text") else "build"
+            job_task = "build_text" if payload.get("text") or payload.get("fileId") else "build"
 
             def _submit_and_dispatch() -> dict[str, Any]:
                 """校验图谱存在后登记 pending job；celery 启用时再投递，未启用仅登记。"""
@@ -161,13 +161,14 @@ def create_app(service: Any | None = None) -> FastAPI:
                 svc.build_from_text(
                     graph_id,
                     text=str(payload.get("text") or ""),
+                    file_id=str(payload.get("fileId") or ""),
                     doc_id=str(payload.get("docId") or ""),
                     title=str(payload.get("title") or ""),
                     llm=_flag(payload.get("llm")),
                     constraints=constraints,
                     schema=payload.get("graphSchema") or None,
                 )
-                if payload.get("text")
+                if payload.get("text") or payload.get("fileId")
                 else svc.build_from_records(
                     graph_id,
                     entities=payload.get("entities") or [],

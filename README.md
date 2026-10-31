@@ -34,7 +34,7 @@ graph-engine graph export graph_xxx
 | --- | --- | --- |
 | HTTP | `graph-engine serve http` | FastAPI，`/api/v1/graph/*`，envelope 对齐 open-ikc |
 | gRPC | `graph-engine serve grpc` | `graph.v1.GraphService`，动态 descriptor 实现（离线无 grpc-tools 环境） |
-| Celery | `graph-engine serve worker` | 任务 `graph_engine.build / merge / deprecate_doc / export / ontology_candidates / ontology_validate_graph`，缺省队列 `graph_engine`，broker 默认 redis |
+| Celery | `graph-engine serve worker` 或 `ikc-celery-registrar` | 任务 `graph_engine.build / merge / deprecate_doc / export / ontology_candidates / ontology_validate_graph`，缺省队列 `graph_engine`；统一栈由 `ikc-graph-registrar-worker` 消费 |
 | MCP | `graph-engine serve mcp` | stdio JSON-RPC，`initialize / tools/list / tools/call` |
 | CLI | `graph-engine ...` | typer，退出码 0/1/6 约定同 open-ikc `ikc` |
 | Portal | `graph-engine serve portal` | Semantica Knowledge Explorer（React + FastAPI），默认 `127.0.0.1:18011` |
@@ -61,8 +61,8 @@ graph-engine graph export graph_xxx
 
 ## Python SDK
 
-应用侧集成推荐直接用 SDK（`sdk/python`，本地版本 `semantica-graph-sdk` v0.1.3，依赖 `httpx` + `ikc-sdk-lib==0.37.0`；
-PyPI 现有版本仍为 0.1.2，0.1.3 发布待授权）：
+应用侧集成推荐直接用 SDK（`sdk/python`，本地版本 `semantica-graph-sdk` v0.1.4，依赖 `httpx` + `ikc-sdk-lib==0.40.0`；
+PyPI 现有版本仍为 0.1.2，0.1.4 发布待授权）：
 
 ```python
 from semantica_graph_sdk import GraphEngineClient
@@ -83,7 +83,7 @@ with GraphEngineClient("http://127.0.0.1:18010") as client:
 ## 核心设计
 
 - 分层：`interfaces`（五面 + Portal）→ `application.GraphEngineService`（用例）→ `domain`（稳定 ID/schema/合并规则）→ `persistence`（存储后端：**缺省 Neo4j**，`GRAPH_ENGINE_STORE_BACKEND=sqlite` 回 SQLite）+ `adapters`（semantica）。
-- 线缆形状单一来源：`ikc-sdk-lib==0.37.0`（`ikc_sdk.core.models.graph_engine` 引擎 DTO /
+- 线缆形状单一来源：`ikc-sdk-lib==0.40.0`（`ikc_sdk.core.models.graph_engine` 引擎 DTO /
   `core.models.graph_task` Celery 载荷 / `core.{graph_schema,graph_merge,graph_constraints}` 纯规则 /
   `core.api.graph.*` G 域接口 / `core.trace` 23 位 traceId）——引擎只做「行 → 视图」映射与校验，
   分页壳含 `totalPages`，作业视图保留本地态 `status` 并给出外态 `taskStatus`（契约测试守护）。
@@ -112,6 +112,9 @@ with GraphEngineClient("http://127.0.0.1:18010") as client:
 - 启动：`docker compose up -d`（HAProxy 对外入口 HTTP+Portal `18180` / gRPC `18151` / stats `8406`；compose 栈默认
   启用容器内 Celery worker，broker/backend 指向**宿主本地 Redis**，`async=true` 建图由 worker 异步执行，
   `GET /api/v1/graph/jobs/{id}` 轮询）
+- 统一栈（`ikc-demo`）不让 HTTP 容器内嵌 worker：`GRAPH_ENGINE_CELERY_EMBEDDED_WORKER=0`，HTTP 只投递；
+  另起 `ikc-graph-registrar-worker` 消费 `graph_engine` 队列，broker 用 Redis db12、result backend 用 db13，
+  与 Flower 监控库一致。两者必须挂载同一数据目录并使用同一 broker/backend。
 - 门户：浏览器打开 `http://127.0.0.1:18180/`；可用 `GRAPH_ENGINE_PORTAL_GRAPH_ID` 固定展示某张图。
 - 部署手册（本机构建 → 启动验证 → 离线镜像导出/导入 → 非 compose `docker run` → 升级回滚 → 排障）：
   `docs/本地Docker部署手册.md`；速查版：`docs/Docker部署与HAProxy.md`
@@ -124,5 +127,14 @@ with GraphEngineClient("http://127.0.0.1:18010") as client:
 ### 富文本正文抽取
 
 `build_from_text` 对含 HTML 结构的正文先转换为可读文本，再统一用于实体候选、LLM 增强和关系抽取。保留段落及表格行、单元格分隔，去除 script/style、标签属性和图片地址，不请求外部 URL；普通文本、Markdown 围栏和行内代码原样保留。原始文件与 Core 文档存储不变，证据 `snippet` 来自抽取正文，不生成指向原文的新 offset。
+
+### G-06 正文双来源（text / fileId）
+
+HTTP `/api/v1/graph/graphs/{graphId}/build` 与 Celery `graph_engine.build` 均支持正文与文件二选一：
+
+- `text`（Celery `text`）：调用方直接提供 Markdown / 纯文本；
+- `fileId`（Celery `file_id`）：平台 `up_` / `asset_` ID 由实例解析成 PyUploadX UUID 后下发；引擎按 UUID 下载 UTF-8 正文，再走同一抽取链路。两者同时提供或都不提供时拒绝构建（记录式建图是 Celery 的兼容例外）。
+
+引擎侧通过 `PYUPLOADX_BASE_URL`、`PYUPLOADX_API_KEY` 或 `PYUPLOADX_BEARER_TOKEN`、`PYUPLOADX_STATE_DIR`、`PYUPLOADX_TIMEOUT` 连接 PyUploadX；`GRAPH_ENGINE_SOURCE_MAX_BYTES` 控制下载正文上限（缺省 20 MiB）。
 
 2026-10-28 真实TXT大图复测与原件核验见 [工作区报告](../docs/大图复测-2026-10-27/README.md)。

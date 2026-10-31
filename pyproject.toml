@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "graph-engine"
-version = "0.3.1"
+version = "0.3.2"
 description = "Semantica-backed graph engine exposing HTTP/gRPC/Celery/MCP/CLI interfaces"
 requires-python = ">=3.12"
 dependencies = [
@@ -16,8 +16,9 @@ dependencies = [
   "pydantic>=2.0",
   # 跨层共享模型/协议 SDK（跨仓归位契约）：图谱资产对象（G8）、traceId 纯函数（G2）、
   # 引擎作业视图与状态映射（G3）的**字段形状单一来源**。本地 wheel 安装：
-  #   pip install /home/sharkyai/ikc-sdk-lib/dist/ikc_sdk_lib-0.37.0-py3-none-any.whl
-  "ikc-sdk-lib==0.37.0",
+  #   pip install /home/sharkyai/ikc-sdk-lib/dist/ikc_sdk_lib-0.40.0-py3-none-any.whl
+  "ikc-sdk-lib==0.40.0",
+  "pyuploadx==0.10.1",
   "grpcio>=1.81",
   "protobuf>=5.29",
   # 带 redis extra：Celery broker/backend 走 Redis，缺 redis-py 时 worker 启动即崩
@@ -27,6 +28,9 @@ dependencies = [
 
 [project.scripts]
 graph-engine = "graph_engine.interfaces.cli:app"
+
+[project.entry-points."ikc.celery_tasks"]
+semantica-graph-server = "graph_engine.celery_tasks:MANIFEST_PATH"
 
 [project.optional-dependencies]
 # IKC Log Center SDK（远程日志投递；镜像内由 scripts/build_docker.sh 预置 wheel，
@@ -53,6 +57,7 @@ include = ["graph_engine*"]
 
 [tool.setuptools.package-data]
 "graph_engine.interfaces" = ["*.js"]
+"graph_engine.celery_tasks" = ["*.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -320,7 +320,8 @@ class GraphEngineService:
         self,
         graph_id_value: str,
         *,
-        text: str,
+        text: str = "",
+        file_id: str = "",
         doc_id: str = "",
         title: str = "",
         llm: bool | None = None,
@@ -342,6 +343,16 @@ class GraphEngineService:
         """
         if llm is None:
             llm = _env_bool("GRAPH_ENGINE_LLM_ENHANCE", False)
+        has_text = bool(text.strip())
+        has_file = bool(file_id.strip())
+        if has_text == has_file:
+            raise InvalidParamsError(
+                "text 与 fileId 必须二选一", field="text" if has_text else "fileId"
+            )
+        if has_file:
+            from ..adapters.pyuploadx_source import download_text
+
+            text = download_text(file_id)
         meta = self._require_graph(graph_id_value)
         # 候选、LLM span 和关系证据使用同一可读正文；原文存储不变。
         from ..adapters.text_normalization import normalize_extraction_text
@@ -765,6 +776,7 @@ class GraphEngineService:
                 result = self.build_from_text(
                     graph_id_value,
                     text=str(payload.get("text") or ""),
+                    file_id=str(payload.get("fileId") or ""),
                     doc_id=str(payload.get("docId") or ""),
                     title=str(payload.get("title") or ""),
                     schema=payload.get("graphSchema") or None,

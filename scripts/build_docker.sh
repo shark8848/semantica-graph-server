@@ -6,7 +6,7 @@ set -euo pipefail
 #
 # 与兄弟仓同口径（ikc-core-service / ikc-open-platform 默认导出；openwiki-server 用 --export）：
 #   默认 = 构建 + 导出；`--no-save` 只构建。导出文件名由镜像 tag 推导
-#   （`ikc-graph-engine:0.3.1` → `docker/images/ikc-graph-engine_0.3.1.tar.gz`）。
+#   （`ikc-graph-engine:0.3.2` → `docker/images/ikc-graph-engine_0.3.2.tar.gz`）。
 #
 # 用法：
 #   bash scripts/build_docker.sh                # docker build + 导出离线包到 docker/images/
@@ -16,7 +16,8 @@ set -euo pipefail
 #
 # 环境变量：
 #   IMAGE_TAG   镜像名:标签（默认 ikc-graph-engine:<版本>，版本取自 pyproject.toml；
-#               ikc-* 是本栈口径，覆盖示例：IMAGE_TAG=graph-engine:0.3.1 bash scripts/build_docker.sh）
+#               ikc-* 是本栈口径，覆盖示例：IMAGE_TAG=graph-engine:0.3.2 bash scripts/build_docker.sh）
+#   PIP_INDEX_URL 可选 PyPI 镜像（网络受限时加速依赖下载；不设置则走 pip 缺省源）
 #
 # 产物：docker/images/<image_tag，`:`/`/` 换成 `_`>.tar.gz；目标机 `docker load -i` 即可
 #       （传输 / 导入 / 回滚见 docs/本地Docker部署手册.md 第 3、4、9 节）。
@@ -45,9 +46,9 @@ if ! command -v docker >/dev/null 2>&1; then
   exit 1
 fi
 
-# 版本取自 pyproject.toml（如 0.3.1）
+# 版本取自 pyproject.toml（如 0.3.2）
 VERSION="$(sed -n 's/^version = "\([0-9][0-9.]*\)".*/\1/p' pyproject.toml | head -1)"
-IMAGE_TAG="${IMAGE_TAG:-ikc-graph-engine:${VERSION:-0.3.1}}"
+IMAGE_TAG="${IMAGE_TAG:-ikc-graph-engine:${VERSION:-0.3.2}}"
 
 # 预置本地固定 wheel（IKC Log Center SDK：远程日志投递，**仅 log_center_sdk、不含服务端**）：
 # 版本 pin 在本仓 pyproject.toml 的 log-center extra，wheel 名按 pin 派生；镜像 Dockerfile 第一步安装。
@@ -68,7 +69,8 @@ fi
 cp "$IKC_LOG_CENTER_DIST/$LOG_CENTER_WHEEL" "$WHEELS_DIR/$LOG_CENTER_WHEEL"
 echo "[wheel] 就绪: $WHEELS_DIR/$LOG_CENTER_WHEEL"
 
-build_args=(--build-arg "VERSION=${VERSION:-0.3.1}" --progress=plain)
+build_args=(--build-arg "VERSION=${VERSION:-0.3.2}" --progress=plain)
+[[ -n "${PIP_INDEX_URL:-}" ]] && build_args+=(--build-arg "PIP_INDEX_URL=${PIP_INDEX_URL}")
 [[ "$NO_CACHE" == "1" ]] && build_args+=(--no-cache)
 [[ "$PULL" == "1" ]] && build_args+=(--pull)
 
@@ -82,7 +84,7 @@ if [[ "$NO_SAVE" == "1" ]]; then
   echo "[docker] --no-save 已指定，跳过导出离线包"
 else
   mkdir -p "$IMAGES_DIR"
-  # 文件名由镜像 tag 推导（:/ -> _）：ikc-graph-engine:0.3.1 -> ikc-graph-engine_0.3.1.tar.gz
+  # 文件名由镜像 tag 推导（:/ -> _）：ikc-graph-engine:0.3.2 -> ikc-graph-engine_0.3.2.tar.gz
   SAVED_NAME="$(printf '%s' "$IMAGE_TAG" | tr ':/' '__')"
   SAVED_PATH="$IMAGES_DIR/${SAVED_NAME}.tar.gz"
   echo "[docker] 导出离线包到 $SAVED_PATH（镜像数 GB，gzip 需要几分钟）..."

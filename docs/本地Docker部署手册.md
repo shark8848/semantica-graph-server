@@ -19,8 +19,8 @@
 
 ```bash
 cd /home/sharkyai/semantica-graph-server
-bash scripts/build_docker.sh        # 构建 ikc-graph-engine:0.3.1（多阶段；首次下载 torch 等大依赖）
-                                    # 同时导出离线包 docker/images/ikc-graph-engine_0.3.1.tar.gz（--no-save 可跳过）
+bash scripts/build_docker.sh        # 构建 ikc-graph-engine:0.3.2（多阶段；首次下载 torch 等大依赖）
+                                    # 同时导出离线包 docker/images/ikc-graph-engine_0.3.2.tar.gz（--no-save 可跳过）
 docker compose up -d                # 启动（HAProxy 入口 18180 HTTP+Portal / 18151 gRPC / 8406 stats）
 curl -s http://127.0.0.1:18180/health
 curl -s http://127.0.0.1:18180/api/health       # Explorer 门户
@@ -31,7 +31,7 @@ bash scripts/docker_smoke.sh        # 8 项冒烟（脚本内部会自行 compos
 
 | 镜像:标签 | 体积（估算） | 来源 | 用途 |
 | --- | --- | --- | --- |
-| `ikc-graph-engine:0.3.1` | 实测 `docker images` **11.3 GB**（`image inspect .Size` 3.65 GB；0.1.0 历史口径） | `Dockerfile` 多阶段（`builder` → `python:3.12-slim` runtime） | 单镜像内含引擎（HTTP/gRPC/Celery/MCP/CLI/Portal）+ HAProxy 代理层 + gettext(envsubst) |
+| `ikc-graph-engine:0.3.2` | 实测 `docker images` **11.3 GB**（`image inspect .Size` 3.65 GB；0.1.0 历史口径） | `Dockerfile` 多阶段（`builder` → `python:3.12-slim` runtime） | 单镜像内含引擎（HTTP/gRPC/Celery/MCP/CLI/Portal）+ HAProxy 代理层 + gettext(envsubst) |
 
 **外部依赖镜像（可选；不走本仓 `Dockerfile`，由独立脚本准备，见 2.4 / 7.5）**：
 
@@ -46,7 +46,7 @@ client -> HAProxy(:8080 HTTP+Portal / :50051 gRPC / :8404 stats)
            -> graph-engine serve http (127.0.0.1:18010，仅回环)
            -> graph-engine serve grpc (127.0.0.1:50051，仅回环)
            -> graph-engine serve portal (127.0.0.1:18011，仅回环)
-           -> graph-engine serve worker (Celery；broker/backend 指向宿主 Redis)
+           -> graph-engine serve worker (Celery；独立 compose 内嵌；统一栈由外部 registrar 消费)
 ```
 
 - 引擎 HTTP/gRPC 与 Explorer 门户 **不直接对外**（只在容器回环监听），绕过 HAProxy 直连 18010/50051/18011 必然失败，属预期。
@@ -67,10 +67,11 @@ ss -ltn | grep -E ':(18180|18151|8406)\b'       # 应无输出（端口空闲）
 ```
 
 - **依赖源**：构建机需可访问 PyPI。builder 阶段安装 `requirements.txt`，其中包含跨层共享模型
-  SDK `ikc-sdk-lib==0.37.0`（引擎 `domain`/`application`/`interfaces` 直接 `import ikc_sdk`），
+  SDK `ikc-sdk-lib==0.40.0`（引擎 `domain`/`application`/`interfaces` 直接 `import ikc_sdk`），
   缺该包容器会启动失败；离线构建机见 2.3。
 - **宿主 Redis（Celery broker/backend）**：compose 栈**不启动任何 redis 容器**，默认连宿主本地 Redis
-  （`redis://:1qaz2wsx3edc@host.docker.internal:6379/0`）。宿主 Redis 必须**监听 `0.0.0.0` 且开启密码**，
+  （`redis://:1qaz2wsx3edc@host.docker.internal:6379/0`）；接入 `ikc-demo` 统一栈时改用 broker db12 /
+  result db13。宿主 Redis 必须**监听 `0.0.0.0` 且开启密码**，
   否则容器内连不上（`ss -ltn | grep 6379` 应看到 `0.0.0.0:6379`/`*:6379`，而非只有 `127.0.0.1:6379`）。
   - 仅做 HTTP/gRPC 验证时可不依赖 Redis：把 `GRAPH_ENGINE_CELERY_ENABLED` 设为 `0`（异步任务将保持 `pending`）。
 
@@ -78,7 +79,7 @@ ss -ltn | grep -E ':(18180|18151|8406)\b'       # 应无输出（端口空闲）
 
 ```bash
 cd /home/sharkyai/semantica-graph-server
-bash scripts/build_docker.sh              # 版本取自 pyproject.toml → ikc-graph-engine:0.3.1（并导出 docker/images/*.tar.gz）
+bash scripts/build_docker.sh              # 版本取自 pyproject.toml → ikc-graph-engine:0.3.2（并导出 docker/images/*.tar.gz）
 bash scripts/build_docker.sh --no-save    # 只构建，不导出离线包
 bash scripts/build_docker.sh --no-cache   # 需要强制重建依赖层时
 bash scripts/build_docker.sh --pull       # 先拉最新 python:3.12-slim 基础镜像
@@ -90,7 +91,7 @@ IMAGE_TAG=graph-engine:test bash scripts/build_docker.sh   # 自定义 tag（com
   改代码不重复下载大依赖；`runtime` 只复制安装产物 + HAProxy/gettext。
 - 构建完成后脚本打印镜像体积；`docker images | grep graph-engine` 可核验。
 - **离线包**：构建完成后脚本自动 `docker save | gzip` 导出到 `docker/images/<tag>.tar.gz`
-  （文件名由 tag 推导，`:`/`/` 换成 `_`：`ikc-graph-engine:0.3.1` → `ikc-graph-engine_0.3.1.tar.gz`）。
+  （文件名由 tag 推导，`:`/`/` 换成 `_`：`ikc-graph-engine:0.3.2` → `ikc-graph-engine_0.3.2.tar.gz`）。
   数 GB 镜像 gzip 需几分钟；只重建镜像、不要包时加 `--no-save`。
 - **实测**：本机单次构建约 13–15 分钟（`requirements.txt` 变更会触发依赖层重装，需重新下载
   torch/nvidia 等数 GB wheel）；仅改 `graph_engine/` 代码时依赖层命中缓存，构建在分钟级完成。
@@ -106,7 +107,7 @@ IMAGE_TAG=graph-engine:test bash scripts/build_docker.sh   # 自定义 tag（com
 
 ```bash
 # 有外网机器（同版本 Python 环境）
-pip download -r requirements.txt -d docker/wheels     # 含 ikc-sdk-lib==0.37.0
+pip download -r requirements.txt -d docker/wheels     # 含 ikc-sdk-lib==0.40.0
 # 拷到构建机：scp -r docker/wheels 构建机:.../semantica-graph-server/docker/
 ```
 
@@ -118,8 +119,13 @@ RUN pip install --no-cache-dir --timeout 300 --retries 15 --find-links ./wheels 
     && pip install --no-cache-dir --timeout 300 --retries 15 --find-links ./wheels -r requirements.txt
 ```
 
-路径 B（内网 PyPI 镜像）：给 builder 加 `ENV PIP_INDEX_URL=<内网源>/simple`，需该源已同步
-`ikc-sdk-lib==0.37.0` 与 semantica 全量依赖。
+路径 B（内网 / 加速 PyPI 镜像）：构建时传 `PIP_INDEX_URL`，脚本会作为 build-arg 交给 builder：
+
+```bash
+PIP_INDEX_URL=https://<内网源>/simple bash scripts/build_docker.sh --no-save
+```
+
+需该源已同步 `ikc-sdk-lib==0.40.0` 与 semantica 全量依赖；不传则保持 pip 缺省源。
 
 > 两条路径都必须在 builder 内完成依赖安装；`runtime` 阶段是 `COPY --from=builder`，不重新联网装包。
 
@@ -149,7 +155,7 @@ NEO4J_BASE_IMAGE=hub.rat.dev/library/neo4j:5.26-community bash scripts/build_neo
 
 ```bash
 cd /home/sharkyai/semantica-graph-server
-bash scripts/build_docker.sh                                    # → docker/images/ikc-graph-engine_0.3.1.tar.gz
+bash scripts/build_docker.sh                                    # → docker/images/ikc-graph-engine_0.3.2.tar.gz
 docker images | grep graph-engine                               # 核验镜像与 tag
 ```
 
@@ -157,26 +163,26 @@ docker images | grep graph-engine                               # 核验镜像�
 
 ```bash
 mkdir -p docker/images
-docker save ikc-graph-engine:0.3.1 | gzip > docker/images/ikc-graph-engine_0.3.1.tar.gz
-# 或：docker save -o docker/images/ikc-graph-engine_0.3.1.tar ikc-graph-engine:0.3.1
+docker save ikc-graph-engine:0.3.2 | gzip > docker/images/ikc-graph-engine_0.3.2.tar.gz
+# 或：docker save -o docker/images/ikc-graph-engine_0.3.2.tar ikc-graph-engine:0.3.2
 ```
 
 compose 侧文件与校验和仍手工打包：
 
 ```bash
-tar czf docker/images/graph-engine-compose-0.3.1.tgz \
+tar czf docker/images/graph-engine-compose-0.3.2.tgz \
   docker-compose.yml docker/.env.example config/engine.example.yaml docs/本地Docker部署手册.md
 
-cd docker/images && sha256sum ikc-graph-engine_0.3.1.tar.gz graph-engine-compose-0.3.1.tgz \
-  > graph-engine-0.3.1-SHA256SUMS.txt
+cd docker/images && sha256sum ikc-graph-engine_0.3.2.tar.gz graph-engine-compose-0.3.2.tgz \
+  > graph-engine-0.3.2-SHA256SUMS.txt
 ```
 
 传输（scp / rsync / U 盘均可）：
 
 ```bash
-scp docker/images/ikc-graph-engine_0.3.1.tar.gz \
-    docker/images/graph-engine-compose-0.3.1.tgz \
-    docker/images/graph-engine-0.3.1-SHA256SUMS.txt \
+scp docker/images/ikc-graph-engine_0.3.2.tar.gz \
+    docker/images/graph-engine-compose-0.3.2.tgz \
+    docker/images/graph-engine-0.3.2-SHA256SUMS.txt \
     root@SERVER:/opt/graph-engine/_release/
 ```
 
@@ -199,12 +205,12 @@ NEO4J_VERSION=5.26-community bash scripts/build_neo4j.sh --load /opt/graph-engin
 
 ```bash
 mkdir -p /opt/graph-engine && cd /opt/graph-engine
-tar xzf _release/graph-engine-compose-0.3.1.tgz
-sha256sum -c _release/graph-engine-0.3.1-SHA256SUMS.txt
+tar xzf _release/graph-engine-compose-0.3.2.tgz
+sha256sum -c _release/graph-engine-0.3.2-SHA256SUMS.txt
 
-docker load -i _release/ikc-graph-engine_0.3.1.tar.gz
+docker load -i _release/ikc-graph-engine_0.3.2.tar.gz
 docker images | grep graph-engine       # 与第 1 节清单一致
-docker compose config --images          # 应为 ikc-graph-engine:0.3.1
+docker compose config --images          # 应为 ikc-graph-engine:0.3.2
 ```
 
 ## 5. 配置 `.env`
@@ -364,27 +370,37 @@ docker run -d --name graph-engine --restart unless-stopped \
   -v /opt/graph-engine/logs:/app/logs \
   --env-file /opt/graph-engine/.env \
   -p 18180:8080 -p 18151:50051 -p 8406:8404 \
-  ikc-graph-engine:0.3.1
+  ikc-graph-engine:0.3.2
 ```
 
 验证与第 6 节相同（`docker compose ps` 换成 `docker ps --filter name=graph-engine`，
 日志用 `docker logs -f graph-engine`）。
 
-### 7.4 可选：worker 独立容器（未实测）
+### 7.4 统一栈：HTTP 只投递 + registrar worker
 
-入口脚本固定启动 http/grpc/haproxy、不接收参数。要让 worker 独立成容器，用 `--entrypoint` 覆盖：
+`ikc-demo` 统一栈不依赖镜像内嵌 worker。HTTP 容器保留
+`GRAPH_ENGINE_CELERY_ENABLED=1` 负责投递，同时设 `GRAPH_ENGINE_CELERY_EMBEDDED_WORKER=0`；
+`ikc-graph-registrar-worker` 通过 `ikc.celery_tasks` entry point 注册六个任务并消费
+`graph_engine` 队列，broker / result 使用 Redis db12 / db13（与 Flower 监控库一致）。
 
 ```bash
-docker run -d --name graph-engine-worker --restart unless-stopped \
+# HTTP：只投递
+docker run -d --name graph-engine --restart unless-stopped \
   --add-host host.docker.internal:host-gateway \
+  -e GRAPH_ENGINE_CELERY_ENABLED=1 \
+  -e GRAPH_ENGINE_CELERY_EMBEDDED_WORKER=0 \
+  -e GRAPH_ENGINE_CELERY_BROKER=redis://:密码@host.docker.internal:6379/12 \
+  -e GRAPH_ENGINE_CELERY_BACKEND=redis://:密码@host.docker.internal:6379/13 \
   -v /opt/graph-engine/data:/app/data \
-  --env-file /opt/graph-engine/.env \
-  --entrypoint graph-engine ikc-graph-engine:0.3.1 serve worker
+  -p 18180:8080 -p 18151:50051 -p 8406:8404 \
+  ikc-graph-engine:0.3.2
 ```
 
-- 两者必须挂同一数据目录（同一 SQLite），且 broker/backend 可达；此时主容器把
-  `GRAPH_ENGINE_CELERY_ENABLED` 设为 `0`，避免重复消费。
-- 简单场景建议直接用 7.3 单容器（worker 随引擎在容器内启动）。
+- registrar 镜像与 `graph.yaml` profile 由 `rag-celery-registrar` 的
+  `dockerfile/sitech_yf/createDockerRagGraph.sh` 构建；交接构造见 `ikc-demo/docs/deploy-offline.md`。
+- 两种形态必须挂同一数据目录并指向同一 broker/backend；主容器未设
+  `GRAPH_ENGINE_CELERY_EMBEDDED_WORKER=0` 时会与 registrar 重复消费同一队列。
+- 仅做单机验证、不使用 registrar 时可直接用 7.3 单容器（worker 随引擎启动）。
 
 ### 7.5 Neo4j（可选外部图库，独立容器、不进 compose）
 
@@ -426,6 +442,8 @@ bash scripts/docker-run-neo4j.sh stop      # 停并删容器（命名卷 neo4j-*
   - 可达 → 后台启动 worker（日志 `[info] Celery broker 可达 ...`）；
   - 超时 → 打印 `[error] Celery broker 等待超时` **并跳过 worker**，HTTP/gRPC/HAProxy 不受影响，
     容器**不会**因此退出；此时异步作业会一直停留在 `pending`，需人工排查 Redis。
+- `GRAPH_ENGINE_CELERY_EMBEDDED_WORKER=0` 时上述内嵌启动被跳过，属统一栈预期；此时必须确认
+  `ikc-graph-registrar-worker` 在 `graph_engine` 队列上在线，否则作业同样停在 `pending`。
 - 排查：`docker logs graph-engine-engine-1 | grep -i celery`，或
   `docker top graph-engine-engine-1`（**镜像内没有 `ps`**，`ps aux` 会报 not found；需要精确匹配
   argv 时用容器自带 python 扫 `/proc/*/cmdline`，与 `scripts/docker_smoke.sh` 步骤 7a 同款）。
@@ -439,7 +457,7 @@ bash scripts/build_docker.sh
 docker compose up -d --build          # 避免复用同 tag 旧镜像
 
 # 目标机（离线包路径）
-docker load -i _release/ikc-graph-engine_0.3.1.tar.gz
+docker load -i _release/ikc-graph-engine_0.3.2.tar.gz
 docker compose up -d --no-build
 
 # 回滚：保留上一个 tar，load 后用同一份 compose 重建
@@ -477,7 +495,7 @@ docker compose up -d --no-build
 
 | 现象 | 根因 | 处置 |
 | --- | --- | --- |
-| 容器反复重启、日志 `[error] 引擎未在 30s 内就绪` / `引擎进程退出` | 引擎自身启动失败（依赖缺失、DB 不可写等）；入口脚本 fail-fast 是有意设计 | `docker logs graph-engine-engine-1` 看引擎 traceback；常见为 `ModuleNotFoundError: ikc_sdk`（镜像未含 `ikc-sdk-lib==0.37.0`，需重建镜像） |
+| 容器反复重启、日志 `[error] 引擎未在 30s 内就绪` / `引擎进程退出` | 引擎自身启动失败（依赖缺失、DB 不可写等）；入口脚本 fail-fast 是有意设计 | `docker logs graph-engine-engine-1` 看引擎 traceback；常见为 `ModuleNotFoundError: ikc_sdk`（镜像未含 `ikc-sdk-lib==0.40.0`，需重建镜像） |
 | `sqlite3.OperationalError: unable to open database file` | 宿主挂载目录不可写（容器 uid 1000，且当前正走 SQLite 后端） | `sudo chown -R 1000:1000 <数据目录>` |
 | 引擎日志 `Neo4j 不可达（bolt://…）→ 降级 SQLite` | 图库没起 / 地址口令不对（缺省后端是 Neo4j，降级不拦启动） | `bash scripts/docker-run-neo4j.sh status`；核对 `GRAPH_ENGINE_NEO4J_*` 与 `NEO4J_PASSWORD`；确认引擎能解析到图库容器名或用 `host.docker.internal` |
 | 异步作业长期 `pending` | ①容器内 worker 未启动（broker 不可达）；②镜像缺 `redis` 包（kombu redis 传输导入失败，worker 启动即崩，日志含 `'NoneType' object has no attribute 'Redis'`） | ①确认宿主 Redis 监听 `0.0.0.0` 且有密码；②确认 `requirements.txt` 为 `celery[redis]>=5.3` 并重建镜像；`docker logs ... \| grep -i celery`；也可改同步调用（不加 `async`） |
@@ -492,11 +510,11 @@ docker compose up -d --no-build
 
 ## 11. 与 SDK / 上层服务对接
 
-- 应用侧集成推荐用 SDK（独立包 `semantica-graph-sdk`；本地版本 0.1.3，PyPI 现有 0.1.2；
-  依赖 `httpx` + `ikc-sdk-lib==0.37.0`）：
+- 应用侧集成推荐用 SDK（独立包 `semantica-graph-sdk`；本地版本 0.1.4，PyPI 现有 0.1.2；
+  依赖 `httpx` + `ikc-sdk-lib==0.40.0`）：
 
 ```bash
-pip install "semantica-graph-sdk==0.1.2"   # PyPI 现有版本；本地 0.1.3 用 pip install sdk/python
+pip install "semantica-graph-sdk==0.1.2"   # PyPI 现有版本；本地 0.1.4 用 pip install sdk/python
 ```
 
 ```python
@@ -510,7 +528,7 @@ with GraphEngineClient("http://<服务器IP>:18180") as client:   # 本机直连
 
 - 覆盖 `graphs`（CRUD/建图合并/统计/查询/路径/分析/导出/SPARQL/检索）与 `jobs`（run/get/list/wait），
   同步 + 异步双客户端，统一 envelope/错误码/traceId 语义；用法见 `sdk/python/README.md`。
-- 引擎线缆形状单一来源为 `ikc-sdk-lib==0.37.0`（图谱资产 G8 / `GraphEngine*` 引擎 DTO / 六个 Celery 载荷 /
+- 引擎线缆形状单一来源为 `ikc-sdk-lib==0.40.0`（图谱资产 G8 / `GraphEngine*` 引擎 DTO / 六个 Celery 载荷 /
   `graph_schema` / `graph_merge` / `graph_constraints` 纯规则 / 23 位 traceId G2），上层服务按同一套模型校验，
   避免字段漂移。
 
@@ -520,11 +538,11 @@ with GraphEngineClient("http://<服务器IP>:18180") as client:   # 本机直连
 | --- | --- | --- |
 | 定位 | 主打**离线镜像**（build → save → 传输 → load） | **本地构建运行**为主，离线迁移作为第 3/4 节可选路径 |
 | 一键脚本 | `scripts/publish-offline.sh --build/--push`、`scripts/deploy-remote.sh` | `scripts/build_docker.sh`（默认构建 + `docker save` 导出离线包，`--no-save` 跳过；第 2.2/3 节） |
-| 容器名/服务名 | `openwiki-server`（compose 服务 `app`；worker 用 `--profile worker` 另起容器） | `graph-engine-engine-1`（compose 服务 `engine`；worker 随引擎在容器内启动） |
+| 容器名/服务名 | `openwiki-server`（compose 服务 `app`；worker 用 `--profile worker` 另起容器） | `graph-engine-engine-1`（独立 compose 内嵌 worker；统一栈为 HTTP + `ikc-graph-registrar-worker`） |
 | 端口 | 18011 / 50052 / 8404 | 18180 / 18151 / 8406（容器内 8080 / 50051 / 8404；门户经 8080 同入口） |
 | 数据卷 | `openwiki-server_app_data` | `graph-engine_engine_data` / `graph-engine_engine_logs` |
 | 冒烟脚本 | 无（手册内逐条 curl） | `bash scripts/docker_smoke.sh`（含门户/引擎/gRPC/回环隔离/非 root/CLI/MCP） |
-| 额外依赖 | 镜像内置可选 `ikc-log-center-sdk`（仅 SDK，不含服务端） | 镜像内置必需 `ikc-sdk-lib==0.37.0`（构建/离线预置见 2.1/2.3） |
+| 额外依赖 | 镜像内置可选 `ikc-log-center-sdk`（仅 SDK，不含服务端） | 镜像内置必需 `ikc-sdk-lib==0.40.0`（构建/离线预置见 2.1/2.3） |
 
 ## 13. 相关文档
 

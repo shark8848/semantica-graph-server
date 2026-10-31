@@ -92,6 +92,21 @@ def test_http_async_build_records(client):
     assert calls[0]["payload"] == payload
 
 
+def test_http_async_build_file_id_uses_text_task(client):
+    http, calls = client
+    resp = http.post(
+        "/api/v1/graph/graphs",
+        json={"name": "HTTP 文件图", "kbId": "kb_file", "graphSchema": SCHEMA},
+    )
+    gid = resp.json()["data"]["graphId"]
+    payload = {"fileId": "file-1", "docId": "d1", "async": "true"}
+
+    resp = http.post(f"/api/v1/graph/graphs/{gid}/build", json=payload)
+    assert resp.status_code == 200
+    assert calls[0]["task"] == "build_text"
+    assert calls[0]["payload"] == payload
+
+
 def test_http_async_dispatch_false(client, monkeypatch):
     """celery 未启用（dispatch_job 返回 False）→ 仍返回 pending，不抛错。"""
     http, calls = client

@@ -155,6 +155,25 @@ def test_build_from_text(svc):
     assert "Alice" in names and "Acme" in names
 
 
+def test_build_from_text_accepts_file_id(svc, monkeypatch):
+    gid = _create(svc)["graphId"]
+    monkeypatch.setattr(
+        "graph_engine.adapters.pyuploadx_source.download_text",
+        lambda file_id: "# 文件正文\n\n介绍「Alice」与「Acme」。",
+    )
+    result = svc.build_from_text(gid, file_id="file-1", doc_id="doc-file")
+    assert result["entityCount"] >= 3
+    assert result["relationCount"] >= 1
+
+
+def test_build_from_text_requires_exactly_one_source(svc):
+    gid = _create(svc)["graphId"]
+    with pytest.raises(InvalidParamsError):
+        svc.build_from_text(gid, text="", file_id="")
+    with pytest.raises(InvalidParamsError):
+        svc.build_from_text(gid, text="正文", file_id="file-1")
+
+
 def test_build_from_text_clamps_types_to_declared_schema(svc):
     """graphSchema 声明后：规则候选全部按首个声明类型落地，绝不带出声明集合。
 
@@ -432,3 +451,27 @@ def test_celery_dispatch_uses_graph_engine_queue(monkeypatch):
     assert captured["queue"] == QUEUE_GRAPH_ENGINE
     assert captured["kwargs"]["graph_id"] == "graph-1"
     assert captured["kwargs"]["job_id"] == "job-1"
+
+
+def test_celery_dispatch_build_text_carries_file_id(monkeypatch):
+    """G-06 fileId 模式必须把 file_id 放进 build_task 载荷；不能误投 records 任务。"""
+    from graph_engine.interfaces import celery_app as module
+    from ikc_sdk.core.queues import TASK_GRAPH_ENGINE_BUILD
+
+    monkeypatch.setenv("GRAPH_ENGINE_CELERY_ENABLED", "1")
+    captured: dict = {}
+
+    class _Task:
+        def apply_async(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setitem(module.celery_app.tasks, TASK_GRAPH_ENGINE_BUILD, _Task())
+    assert module.dispatch_job(
+        "job-1",
+        "graph-1",
+        "build_text",
+        {"fileId": "file-1", "docId": "d1", "title": "文件图"},
+    ) is True
+    assert captured["kwargs"]["file_id"] == "file-1"
+    assert captured["kwargs"]["text"] == ""
+    assert captured["kwargs"]["doc_id"] == "d1"

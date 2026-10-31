@@ -1,0 +1,46 @@
+# semantica-graph-server task package manifest for rag-celery-registrar.
+# The decorated tasks in graph_engine.interfaces.celery_app delegate to these
+# plain functions; the registrar registers them on its own Celery app.
+tasks:
+  - task_name: graph_engine.build
+    module: graph_engine.celery_tasks.handlers
+    function: build
+    bind: false
+    queue: graph_engine
+    kwargs:
+      max_retries: 0
+  - task_name: graph_engine.merge
+    module: graph_engine.celery_tasks.handlers
+    function: merge
+    bind: false
+    queue: graph_engine
+    kwargs:
+      max_retries: 0
+  - task_name: graph_engine.deprecate_doc
+    module: graph_engine.celery_tasks.handlers
+    function: deprecate_doc
+    bind: false
+    queue: graph_engine
+    kwargs:
+      max_retries: 0
+  - task_name: graph_engine.export
+    module: graph_engine.celery_tasks.handlers
+    function: export
+    bind: false
+    queue: graph_engine
+    kwargs:
+      max_retries: 0
+  - task_name: graph_engine.ontology_candidates
+    module: graph_engine.celery_tasks.handlers
+    function: ontology_candidates
+    bind: false
+    queue: graph_engine
+    kwargs:
+      max_retries: 0
+  - task_name: graph_engine.ontology_validate_graph
+    module: graph_engine.celery_tasks.handlers
+    function: ontology_validate_graph
+    bind: false
+    queue: graph_engine
+    kwargs:
+      max_retries: 0

@@ -1,6 +1,6 @@
 # Docker 部署与 HAProxy 代理层
 
-> 单镜像（`ikc-graph-engine:0.3.1`）同时包含图引擎（HTTP / gRPC / Celery / MCP / CLI / Portal）
+> 单镜像（`ikc-graph-engine:0.3.2`）同时包含图引擎（HTTP / gRPC / Celery / MCP / CLI / Portal）
 > 与 HAProxy 代理层；HAProxy 为对外唯一入口，反向代理内部 HTTP、Portal 与 gRPC 服务。
 > 配套脚本：`scripts/build_docker.sh`（构建）、`scripts/docker_smoke.sh`（冒烟）、`docker-compose.yml`（编排）、`docker/.env.example`（生产模板）。
 >
@@ -36,12 +36,16 @@
   宿主 redis 需开启密码方可连接；worker 默认随启。
 - 异步语义：`POST .../build` 带 `async=true` 返回 `jobId`（pending），HTTP 进程投递 Celery，
   worker 消费后回写 job 状态；`GET /api/v1/graph/jobs/{jobId}` 可轮询到 `success`。
+- **统一栈（`ikc-demo`）使用外部 registrar worker**：HTTP 容器设
+  `GRAPH_ENGINE_CELERY_EMBEDDED_WORKER=0` 只投递，`ikc-graph-registrar-worker` 经
+  `ikc.celery_tasks` manifest 注册六个任务并消费 `graph_engine`；broker / result 为 Redis db12 / db13，
+  与 Flower 的监控库一致。本节单镜像 compose 仍保留内嵌 worker，两者不可同时消费同一队列。
 - 容器内入口用高位端口，避免非 root（uid 1000）绑定特权端口对运行时内核参数的依赖。
 
 ## 2. 构建镜像
 
 ```bash
-bash scripts/build_docker.sh              # 构建 ikc-graph-engine:0.3.1（版本取自 pyproject.toml）+ 导出 docker/images/*.tar.gz
+bash scripts/build_docker.sh              # 构建 ikc-graph-engine:0.3.2（版本取自 pyproject.toml）+ 导出 docker/images/*.tar.gz
 bash scripts/build_docker.sh --no-save    # 只构建，不导出离线包
 bash scripts/build_docker.sh --no-cache   # docker build --no-cache
 ```
@@ -55,8 +59,8 @@ bash scripts/build_docker.sh --no-cache   # docker build --no-cache
   镜像自带 `HEALTHCHECK`（经 HAProxy 同时探测 `/health` 与 `/api/health`）。
 - `.dockerignore` 已排除 `.venv/`、`tests/`、`data/`、`logs/`、`docker/images/`（大镜像 tar）等，构建上下文保持精简。
 - 离线包：构建完成后自动 `docker save | gzip` → `docker/images/<tag>.tar.gz`（文件名由 tag 推导）；
-  重出包用 `docker save ikc-graph-engine:0.3.1 | gzip > docker/images/ikc-graph-engine_0.3.1.tar.gz`。
-- 依赖口径：`requirements.txt` 与 `pyproject.toml` 必须同步——`ikc-sdk-lib==0.37.0`（线缆形状单一来源，
+  重出包用 `docker save ikc-graph-engine:0.3.2 | gzip > docker/images/ikc-graph-engine_0.3.2.tar.gz`。
+- 依赖口径：`requirements.txt` 与 `pyproject.toml` 必须同步——`ikc-sdk-lib==0.40.0`（线缆形状单一来源，
   缺则容器启动即 `ModuleNotFoundError: ikc_sdk`）与 `celery[redis]>=5.3`（缺 `redis-py` 时 worker 启动即崩、
   异步作业永久 `pending`）。开发 venv 里"碰巧已装"的包不会进镜像，镜像实测见 `docs/本地Docker部署手册.md`。
 
@@ -92,6 +96,7 @@ docker compose down                 # 停止并清理容器/网络（数据卷�
 | `ALLOWED_ORIGINS` | 空 | Explorer CORS / WebSocket Origin 白名单（逗号分隔）；空 = 仅放行 localhost/127.0.0.1/[::1] 的 18010、18011 与 18180。经服务器 IP/域名访问时必配 |
 | `SEMANTICA_API_KEY` | 空 | 设置后 Explorer REST/WebSocket 需 `X-API-Key`；空 = 匿名只读门户 |
 | `GRAPH_ENGINE_CELERY_ENABLED` | compose `1` / docker run `0` | `1` 时容器内随启 Celery worker（compose 默认启用，连宿主本地 redis） |
+| `GRAPH_ENGINE_CELERY_EMBEDDED_WORKER` | `1` | 设 `0` 后 HTTP 容器只投递、不启动内嵌 worker（统一栈搭配 `ikc-graph-registrar-worker` 时必须设为 `0`） |
 | `GRAPH_ENGINE_CELERY_BROKER` / `..._BACKEND` | compose `redis://:1qaz2wsx3edc@host.docker.internal:6379/0` | Celery broker/backend，默认指向宿主本地 redis；换 Redis/密码时写容器内可达地址（也可用 `CELERY_BROKER_URL` 一键覆写） |
 | `GRAPH_ENGINE_CELERY_QUEUE` | `graph_engine` | Graph 独立消费队列；worker 的 `task_default_queue` 同名，不得与 OpenWiki 的 `openwiki_server` 混用 |
 | `HAPROXY_HTTP_PORT` | `18180` | HAProxy 对外 HTTP 端口（映射容器 `8080`） |
