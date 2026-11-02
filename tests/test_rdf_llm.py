@@ -248,6 +248,29 @@ def test_llm_enhance_merges_entities(svc, monkeypatch):
     assert by_name["Alice 入职记录"].confidence == pytest.approx(1.0)
 
 
+def test_task_model_id_precedes_engine_default(svc, monkeypatch):
+    seen: list[str] = []
+
+    def _fake_enhance(text, candidates, **kwargs):
+        seen.append(kwargs.get("model") or "")
+        return candidates, {"enabled": True, "model": kwargs.get("model") or ""}
+
+    monkeypatch.setattr("graph_engine.application.service.adapters.enhance_text_entities", _fake_enhance)
+    gid = _create(svc)["graphId"]
+
+    svc.build_from_text(gid, text="Alice 加入 Acme。", doc_id="d1", llm=True, model_id="task-model")
+    svc.build_from_text(gid, text="Bob 加入 Acme。", doc_id="d2", llm=True, model_id="")
+
+    assert seen == ["task-model", ""]
+
+
+def test_ensure_graph_is_idempotent_for_first_tm_build(svc):
+    first = svc.ensure_graph("graph_first", kb_id="kb-first", schema={})
+    second = svc.ensure_graph("graph_first", kb_id="kb-first", schema={})
+    assert first["graphId"] == second["graphId"] == "graph_first"
+    assert second["kbId"] == "kb-first"
+
+
 def test_llm_adapter_degrades_when_span_missing(monkeypatch):
     monkeypatch.setenv("GRAPH_ENGINE_LLM_PROVIDER", "openai")
     candidates = [{"name": "标题词", "type": "concept", "docId": "d1"}]

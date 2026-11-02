@@ -10,7 +10,14 @@ from __future__ import annotations
 import json
 from typing import Any, Callable
 
+from ikc_sdk.core.models.graph_task import validate_graph_task_payload
+
 from ..runtime import get_service
+
+
+_TM_PROTOCOL_FIELDS = frozenset(
+    {"taskId", "reqId", "traceId", "taskStrategy", "apiName", "category"}
+)
 
 
 def _run_job(job_id: str, run: Callable[[], dict[str, Any]]) -> dict[str, Any]:
@@ -36,7 +43,12 @@ def _as_mapping(payload: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValueError("graph task payload must be a JSON object")
     body = value.get("body")
-    return dict(body if isinstance(body, dict) else value)
+    wrapped = isinstance(body, dict)
+    business = dict(body) if wrapped else dict(value)
+    if wrapped:
+        for key in _TM_PROTOCOL_FIELDS:
+            business.pop(key, None)
+    return business
 
 
 def _text(data: dict[str, Any], *keys: str, default: str = "") -> str:
@@ -45,6 +57,12 @@ def _text(data: dict[str, Any], *keys: str, default: str = "") -> str:
         if value not in (None, ""):
             return str(value)
     return default
+
+
+def _validate_tm(task: str, payload: Any, data: dict[str, Any]) -> None:
+    """TM 信封按共享载荷模型校验；原生 `kwargs` 由任务签名自行约束。"""
+    if payload is not None:
+        validate_graph_task_payload(task, data)
 
 
 def _flag(value: Any) -> bool:
@@ -65,9 +83,13 @@ def _build(
     job_id: str = "",
     constraints: dict[str, Any] | None = None,
     schema: dict[str, Any] | None = None,
+    kb_id: str = "",
+    model_id: str = "",
 ) -> dict[str, Any]:
     """建图任务：有 ``text`` / ``file_id`` 走抽取，否则按显式记录写入。"""
     svc = get_service()
+    if kb_id.strip():
+        svc.ensure_graph(graph_id, kb_id=kb_id, name=graph_id, schema=schema or {})
     if text or file_id:
         return _run_job(
             job_id,
@@ -80,6 +102,7 @@ def _build(
                 llm=llm,
                 constraints=constraints,
                 schema=schema,
+                model_id=model_id,
             ),
         )
     return _run_job(
@@ -96,6 +119,7 @@ def _build(
 
 def build(payload: Any = None, **kwargs: Any) -> dict[str, Any]:
     data = _as_mapping(payload, kwargs)
+    _validate_tm("build", payload, data)
     return _build(
         _text(data, "graph_id", "graphId"),
         entities=data.get("entities") or [],
@@ -108,6 +132,8 @@ def build(payload: Any = None, **kwargs: Any) -> dict[str, Any]:
         job_id=_text(data, "job_id", "jobId"),
         constraints=data.get("constraints") or None,
         schema=data.get("schema") or data.get("graphSchema") or None,
+        kb_id=_text(data, "kb_id", "kbId"),
+        model_id=_text(data, "model_id", "modelId"),
     )
 
 
@@ -130,6 +156,7 @@ def _merge(
 
 def merge(payload: Any = None, **kwargs: Any) -> dict[str, Any]:
     data = _as_mapping(payload, kwargs)
+    _validate_tm("merge", payload, data)
     return _merge(
         _text(data, "graph_id", "graphId"),
         entities=data.get("entities") or [],
@@ -147,6 +174,7 @@ def _deprecate_doc(graph_id: str, doc_id: str, job_id: str = "") -> dict[str, An
 
 def deprecate_doc(payload: Any = None, **kwargs: Any) -> dict[str, Any]:
     data = _as_mapping(payload, kwargs)
+    _validate_tm("deprecate_doc", payload, data)
     return _deprecate_doc(
         _text(data, "graph_id", "graphId"),
         _text(data, "doc_id", "docId"),
@@ -162,6 +190,7 @@ def _export(graph_id: str, format: str = "jsonl", job_id: str = "") -> dict[str,
 
 def export(payload: Any = None, **kwargs: Any) -> dict[str, Any]:
     data = _as_mapping(payload, kwargs)
+    _validate_tm("export", payload, data)
     return _export(
         _text(data, "graph_id", "graphId"),
         _text(data, "format", default="jsonl"),
@@ -187,6 +216,7 @@ def _ontology_candidates(
 
 def ontology_candidates(payload: Any = None, **kwargs: Any) -> dict[str, Any]:
     data = _as_mapping(payload, kwargs)
+    _validate_tm("ontology_candidates", payload, data)
     return _ontology_candidates(
         _text(data, "graph_id", "graphId"),
         ontology_id=_text(data, "ontology_id", "ontologyId"),
@@ -213,6 +243,7 @@ def _ontology_validate_graph(
 
 def ontology_validate_graph(payload: Any = None, **kwargs: Any) -> dict[str, Any]:
     data = _as_mapping(payload, kwargs)
+    _validate_tm("ontology_validate_graph", payload, data)
     validation_payload = data.get("payload")
     return _ontology_validate_graph(
         _text(data, "graph_id", "graphId"),

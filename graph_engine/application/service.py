@@ -31,7 +31,7 @@ from ..adapters.ontology import ONTOLOGY_EXPORT_FORMATS
 from ..adapters import ontology as ontology_adapter
 from ..domain import ontology as ontology_domain
 from ..domain.schema import validate_entity_type, validate_graph_schema, validate_relation_type
-from ..errors import InvalidParamsError, NotFoundError
+from ..errors import ConflictError, InvalidParamsError, NotFoundError
 from ..errors import ONTOLOGY_UNAVAILABLE, GraphEngineError
 from ..persistence import GraphStore
 
@@ -198,6 +198,28 @@ class GraphEngineService:
         meta = self.store.get_graph_or_raise(graph_id_value)
         return meta.to_dict()
 
+    def ensure_graph(
+        self,
+        graph_id_value: str,
+        *,
+        kb_id: str,
+        name: str = "",
+        schema: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """幂等确保图元数据存在（TM 直投首次 build 时没有 core 的建资源前置步骤）。"""
+        existing = self.store.get_graph(graph_id_value)
+        if existing is not None:
+            return existing.to_dict()
+        try:
+            return self.create_graph(
+                graph_id_value=graph_id_value,
+                name=name or graph_id_value,
+                kb_id=kb_id,
+                schema=schema,
+            )
+        except ConflictError:
+            return self.store.get_graph_or_raise(graph_id_value).to_dict()
+
     def delete_graph(self, graph_id_value: str) -> dict[str, Any]:
         meta = self.store.get_graph_or_raise(graph_id_value)
         self.store.delete_graph(graph_id_value)
@@ -327,6 +349,7 @@ class GraphEngineService:
         llm: bool | None = None,
         constraints: ExtractionConstraints | dict[str, Any] | None = None,
         schema: dict[str, Any] | None = None,
+        model_id: str = "",
     ) -> dict[str, Any]:
         """文本建图（规则抽取）：文档标题 + markdown 结构性术语（标题/粗体/行内代码）与「引号词」
         候选实体 + 同句共现关系。
@@ -340,6 +363,9 @@ class GraphEngineService:
         ``llm`` 开启时对候选实体做 semantica LLMExtraction 增强，并对关系做 semantica
         RelationExtractor 增强（provider/依赖不可用时均确定降级）；缺省读
         ``GRAPH_ENGINE_LLM_ENHANCE``。关系口径与 graphSchema 约束见 adapters.relations。
+
+        ``model_id`` 为任务级模型；空值由 LLM 适配层回落
+        ``GRAPH_ENGINE_LLM_MODEL``。
         """
         if llm is None:
             llm = _env_bool("GRAPH_ENGINE_LLM_ENHANCE", False)
@@ -383,7 +409,7 @@ class GraphEngineService:
         llm_meta: dict[str, Any] | None = None
         if llm:
             entities, llm_meta = adapters.enhance_text_entities(
-                text or "", entities, allowed_types=entity_types
+                text or "", entities, model=model_id, allowed_types=entity_types
             )
 
         # P4：人工修正沉淀的抽取约束（改名 / 锁类型 / 黑名单 / 样例），在稳定 ID 派生之前收敛。

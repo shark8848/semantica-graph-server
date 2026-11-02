@@ -1,6 +1,6 @@
 # Docker 部署与 HAProxy 代理层
 
-> 单镜像（`ikc-graph-engine:0.3.2`）同时包含图引擎（HTTP / gRPC / Celery / MCP / CLI / Portal）
+> 单镜像（`ikc-graph-engine:0.3.3`）同时包含图引擎（HTTP / gRPC / Celery / MCP / CLI / Portal）
 > 与 HAProxy 代理层；HAProxy 为对外唯一入口，反向代理内部 HTTP、Portal 与 gRPC 服务。
 > 配套脚本：`scripts/build_docker.sh`（构建）、`scripts/docker_smoke.sh`（冒烟）、`docker-compose.yml`（编排）、`docker/.env.example`（生产模板）。
 >
@@ -45,7 +45,7 @@
 ## 2. 构建镜像
 
 ```bash
-bash scripts/build_docker.sh              # 构建 ikc-graph-engine:0.3.2（版本取自 pyproject.toml）+ 导出 docker/images/*.tar.gz
+bash scripts/build_docker.sh              # 构建 ikc-graph-engine:0.3.3（版本取自 pyproject.toml）+ 导出 docker/images/*.tar.gz
 bash scripts/build_docker.sh --no-save    # 只构建，不导出离线包
 bash scripts/build_docker.sh --no-cache   # docker build --no-cache
 ```
@@ -59,8 +59,8 @@ bash scripts/build_docker.sh --no-cache   # docker build --no-cache
   镜像自带 `HEALTHCHECK`（经 HAProxy 同时探测 `/health` 与 `/api/health`）。
 - `.dockerignore` 已排除 `.venv/`、`tests/`、`data/`、`logs/`、`docker/images/`（大镜像 tar）等，构建上下文保持精简。
 - 离线包：构建完成后自动 `docker save | gzip` → `docker/images/<tag>.tar.gz`（文件名由 tag 推导）；
-  重出包用 `docker save ikc-graph-engine:0.3.2 | gzip > docker/images/ikc-graph-engine_0.3.2.tar.gz`。
-- 依赖口径：`requirements.txt` 与 `pyproject.toml` 必须同步——`ikc-sdk-lib==0.40.0`（线缆形状单一来源，
+  重出包用 `docker save ikc-graph-engine:0.3.3 | gzip > docker/images/ikc-graph-engine_0.3.3.tar.gz`。
+- 依赖口径：`requirements.txt` 与 `pyproject.toml` 必须同步——`ikc-sdk-lib==0.43.0`（线缆形状单一来源，
   缺则容器启动即 `ModuleNotFoundError: ikc_sdk`）与 `celery[redis]>=5.3`（缺 `redis-py` 时 worker 启动即崩、
   异步作业永久 `pending`）。开发 venv 里"碰巧已装"的包不会进镜像，镜像实测见 `docs/本地Docker部署手册.md`。
 

@@ -470,8 +470,16 @@ def test_celery_dispatch_build_text_carries_file_id(monkeypatch):
         "job-1",
         "graph-1",
         "build_text",
-        {"fileId": "file-1", "docId": "d1", "title": "文件图"},
+        {
+            "fileId": "file-1",
+            "docId": "d1",
+            "title": "文件图",
+            "kbId": "kb-1",
+            "modelId": "task-model",
+        },
     ) is True
     assert captured["kwargs"]["file_id"] == "file-1"
     assert captured["kwargs"]["text"] == ""
     assert captured["kwargs"]["doc_id"] == "d1"
+    assert captured["kwargs"]["kb_id"] == "kb-1"
+    assert captured["kwargs"]["model_id"] == "task-model"

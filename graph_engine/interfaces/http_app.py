@@ -167,6 +167,7 @@ def create_app(service: Any | None = None) -> FastAPI:
                     llm=_flag(payload.get("llm")),
                     constraints=constraints,
                     schema=payload.get("graphSchema") or None,
+                    model_id=str(payload.get("modelId") or ""),
                 )
                 if payload.get("text") or payload.get("fileId")
                 else svc.build_from_records(

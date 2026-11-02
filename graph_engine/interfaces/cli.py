@@ -169,6 +169,7 @@ def build(
     doc_id: str = typer.Option("", "--doc-id"),
     title: str = typer.Option("", "--title"),
     llm: bool = typer.Option(False, "--llm", help="文本建图时开启 LLM 实体增强（需配置 GRAPH_ENGINE_LLM_PROVIDER）"),
+    model_id: str = typer.Option("", "--model-id", help="任务级模型 ID；空 = 使用 GRAPH_ENGINE_LLM_MODEL"),
     records_json: str = typer.Option("", "--records", help='{"entities":[...],"relations":[...]} JSON'),
 ) -> None:
     """建图：--text 走规则抽取；--records 走显式记录。"""
@@ -182,7 +183,14 @@ def build(
                 doc_id=doc_id,
             )
         else:
-            result = _svc().build_from_text(graph_id, text=text, doc_id=doc_id, title=title, llm=llm)
+            result = _svc().build_from_text(
+                graph_id,
+                text=text,
+                doc_id=doc_id,
+                title=title,
+                llm=llm,
+                model_id=model_id,
+            )
         _emit(result)
     except Exception as exc:
         _exit_for(exc)

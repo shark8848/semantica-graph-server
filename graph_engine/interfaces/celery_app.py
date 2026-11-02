@@ -65,6 +65,8 @@ def build_task(
     job_id: str = "",
     constraints: dict[str, Any] | None = None,
     schema: dict[str, Any] | None = None,
+    kb_id: str = "",
+    model_id: str = "",
 ) -> dict[str, Any]:
     """建图任务：--text / file_id 走规则抽取（可开 LLM 增强）；否则走显式记录。
 
@@ -86,6 +88,8 @@ def build_task(
         job_id=job_id,
         constraints=constraints,
         schema=schema,
+        kb_id=kb_id,
+        model_id=model_id,
     )
 
 
@@ -96,6 +100,7 @@ def merge_task(
     relations: list[dict[str, Any]] | None = None,
     doc_id: str = "",
     job_id: str = "",
+    kb_id: str = "",
 ) -> dict[str, Any]:
     """增量合并任务。"""
     return handlers.merge(
@@ -104,19 +109,26 @@ def merge_task(
         relations=relations,
         doc_id=doc_id,
         job_id=job_id,
+        kb_id=kb_id,
     )
 
 
 @celery_app.task(name=TASK_GRAPH_ENGINE_DEPRECATE_DOC)
-def deprecate_doc_task(graph_id: str, doc_id: str, job_id: str = "") -> dict[str, Any]:
+def deprecate_doc_task(
+    graph_id: str, doc_id: str, job_id: str = "", kb_id: str = ""
+) -> dict[str, Any]:
     """按 docId 增量废弃任务。"""
-    return handlers.deprecate_doc(graph_id=graph_id, doc_id=doc_id, job_id=job_id)
+    return handlers.deprecate_doc(
+        graph_id=graph_id, doc_id=doc_id, job_id=job_id, kb_id=kb_id
+    )
 
 
 @celery_app.task(name=TASK_GRAPH_ENGINE_EXPORT)
-def export_task(graph_id: str, format: str = "jsonl", job_id: str = "") -> dict[str, Any]:
+def export_task(
+    graph_id: str, format: str = "jsonl", job_id: str = "", kb_id: str = ""
+) -> dict[str, Any]:
     """导出任务。"""
-    return handlers.export(graph_id=graph_id, format=format, job_id=job_id)
+    return handlers.export(graph_id=graph_id, format=format, job_id=job_id, kb_id=kb_id)
 
 
 @celery_app.task(name=TASK_GRAPH_ENGINE_ONTOLOGY_CANDIDATES)
@@ -125,6 +137,7 @@ def ontology_candidates_task(
     ontology_id: str = "",
     max_classes: int = 40,
     job_id: str = "",
+    kb_id: str = "",
 ) -> dict[str, Any]:
     """O-23 候选生成为异步作业（大图生成耗时长，复用 G-07 轮询）。"""
     return handlers.ontology_candidates(
@@ -132,6 +145,7 @@ def ontology_candidates_task(
         ontology_id=ontology_id,
         max_classes=max_classes,
         job_id=job_id,
+        kb_id=kb_id,
     )
 
 
@@ -141,6 +155,7 @@ def ontology_validate_graph_task(
     payload: dict[str, Any] | None = None,
     max_issues: int = 200,
     job_id: str = "",
+    kb_id: str = "",
 ) -> dict[str, Any]:
     """O-22 实例级一致性体检异步作业。"""
     return handlers.ontology_validate_graph(
@@ -148,6 +163,7 @@ def ontology_validate_graph_task(
         payload=payload,
         max_issues=max_issues,
         job_id=job_id,
+        kb_id=kb_id,
     )
 
 
@@ -187,6 +203,7 @@ def dispatch_job(
                 "llm": _flag(payload.get("llm")),
                 "constraints": payload.get("constraints") or None,
                 "schema": payload.get("graphSchema") or None,
+                "model_id": str(payload.get("modelId") or payload.get("model_id") or ""),
             }
         else:
             task_kwargs = {
@@ -215,12 +232,14 @@ def dispatch_job(
             "payload": payload,
             "max_issues": int(payload.get("maxIssues") or 200),
         }
+    kb_id = str(payload.get("kbId") or payload.get("kb_id") or "")
     settings = Settings()
     if not settings.celery_enabled:
         return False
     try:
         task_payload = validate_graph_task_payload(
-            task, {"graph_id": graph_id, **task_kwargs, "job_id": job_id}
+            task,
+            {"graph_id": graph_id, "kb_id": kb_id, **task_kwargs, "job_id": job_id},
         )
     except ValueError as exc:
         logger.warning("Celery job 载荷非法：%s（job_id=%s）：%s", task, job_id, exc)

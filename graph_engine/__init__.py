@@ -4,4 +4,4 @@
 HTTP / gRPC / Celery / MCP / CLI 五类接口。
 """
 
-__version__ = "0.1.0"
+__version__ = "0.3.3"

@@ -85,7 +85,7 @@ def test_text_build_uses_the_same_readable_body_for_candidates_llm_and_relation_
         seen.append(("candidates", text))
         return original_candidates(text)
 
-    def enhance(text, entities, *, allowed_types=None):
+    def enhance(text, entities, *, model="", allowed_types=None):
         seen.append(("llm", text))
         return entities, {"enabled": True, "test": True}
 

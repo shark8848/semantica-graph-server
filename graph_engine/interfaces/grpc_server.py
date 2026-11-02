@@ -118,6 +118,7 @@ def _build_graph(service, p: dict[str, Any]) -> dict[str, Any]:
             doc_id=str(p.get("docId") or ""),
             title=str(p.get("title") or ""),
             llm=_flag(p.get("llm")),
+            model_id=str(p.get("modelId") or ""),
         )
     return service.build_from_records(
         str(p.get("graphId") or ""),

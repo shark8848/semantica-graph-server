@@ -94,7 +94,7 @@ def _tool_handlers(service: Any) -> dict[str, Callable[..., dict[str, Any]]]:
         "graph_delete": lambda p: service.delete_graph(str(p.get("graphId") or "")),
         "graph_stat": lambda p: service.stat(str(p.get("graphId") or "")),
         "graph_build": lambda p: (
-            service.build_from_text(str(p.get("graphId") or ""), text=str(p.get("text") or ""), doc_id=str(p.get("docId") or ""), title=str(p.get("title") or ""), llm=_flag(p.get("llm")))
+            service.build_from_text(str(p.get("graphId") or ""), text=str(p.get("text") or ""), doc_id=str(p.get("docId") or ""), title=str(p.get("title") or ""), llm=_flag(p.get("llm")), model_id=str(p.get("modelId") or ""))
             if p.get("text")
             else service.build_from_records(str(p.get("graphId") or ""), entities=p.get("entities") or [], relations=p.get("relations") or [], doc_id=str(p.get("docId") or ""))
         ),

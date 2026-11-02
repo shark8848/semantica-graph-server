@@ -57,7 +57,7 @@ RUN python -c "from pathlib import Path; import semantica; p=Path(semantica.__fi
 # ---------- 阶段 2：运行时 ----------
 FROM python:3.12-slim AS runtime
 
-ARG VERSION=0.3.2
+ARG VERSION=0.3.3
 
 # HAProxy 反向代理 + gettext（envsubst 渲染 stats 账号与引擎端口）
 RUN apt-get update \
