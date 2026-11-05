@@ -10,8 +10,8 @@
 - 派生查询（``neighbors`` / ``paths`` / ``stat`` / ``export_lines``）按图取回活动记录后
   在进程内计算，与 SQLite 实现同口径，避免两套语义漂移。
 
-``neo4j`` 驱动是**守卫式依赖**：驱动缺失 / 连接失败由 :func:`create_store` 降级为 SQLite
-（图库不可用不拦引擎，与仓库既有的守卫式降级口径一致）。
+``neo4j`` 驱动是**守卫式依赖**：驱动缺失时 import 不失败；但显式选择 Neo4j 后，
+连接失败由 :func:`create_store` 直接报错，避免 HTTP / worker 各自落到不同存储。
 """
 
 from __future__ import annotations
@@ -84,7 +84,7 @@ class Neo4jGraphStore:
         self._driver = GraphDatabase.driver(
             uri, auth=(user, password), connection_timeout=connection_timeout
         )
-        # 连接失败在此抛出，由工厂降级 SQLite（不静默留下半个实例）
+        # 连接失败在此抛出，由工厂转换为明确的启动错误（不静默留下半个实例）
         self._driver.verify_connectivity()
         self._ensure_schema()
 
@@ -453,10 +453,17 @@ class Neo4jGraphStore:
             lines.append(json.dumps({"kind": "relation", **record.to_dict()}, ensure_ascii=False))
         return lines
 
-    def deprecate_doc_assets(self, graph_id: str, doc_id: str, active_entity_keys: set[str]) -> int:
-        """增量废弃：仅由该文档贡献、且本次构建未再出现的节点标记 deprecated（不物理删除）。"""
+    def deprecate_doc_assets(
+        self,
+        graph_id: str,
+        doc_id: str,
+        active_entity_keys: set[str],
+        *,
+        active_relation_ids: set[str] | None = None,
+    ) -> int:
+        """增量废弃：仅由该文档贡献、且本次构建未再出现的记录标记 deprecated（不物理删除）。"""
         now = _now_iso()
-        pending: list[str] = []
+        pending_entities: list[dict[str, str]] = []
         for record in self.list_entities(graph_id):
             doc_ids = {str(item.get("docId") or "") for item in record.evidence}
             if doc_id not in doc_ids:
@@ -464,20 +471,54 @@ class Neo4jGraphStore:
             key = f"{record.entity_type}:{record.normalized_name}"
             if key in active_entity_keys:
                 continue
-            if doc_ids != {doc_id}:
-                continue
-            pending.append(record.entity_id)
-        if not pending:
+            remaining = [item for item in record.evidence if str(item.get("docId") or "") != doc_id]
+            pending_entities.append(
+                {
+                    "entity_id": record.entity_id,
+                    "evidence_json": json.dumps(remaining, ensure_ascii=False),
+                    "status": "active" if remaining else "deprecated",
+                }
+            )
+        pending_relations: list[dict[str, str]] = []
+        if active_relation_ids is not None:
+            for record in self.list_relations(graph_id):
+                doc_ids = {str(item.get("docId") or "") for item in record.evidence}
+                if doc_id not in doc_ids:
+                    continue
+                if record.relation_id in active_relation_ids:
+                    continue
+                remaining = [item for item in record.evidence if str(item.get("docId") or "") != doc_id]
+                pending_relations.append(
+                    {
+                        "relation_id": record.relation_id,
+                        "evidence_json": json.dumps(remaining, ensure_ascii=False),
+                        "status": "active" if remaining else "deprecated",
+                    }
+                )
+        if not pending_entities and not pending_relations:
             return 0
 
         def work(tx: Any) -> int:
-            result = tx.run(
-                f"UNWIND $entity_ids AS entity_id MATCH (n:{ENTITY_LABEL} {{entity_id: entity_id}}) "
-                "SET n.status = 'deprecated', n.updated_at = $now RETURN count(n) AS affected",
-                entity_ids=pending,
-                now=now,
-            ).single()
-            return int(result["affected"]) if result else 0
+            affected = 0
+            if pending_entities:
+                result = tx.run(
+                    f"UNWIND $updates AS item MATCH (n:{ENTITY_LABEL} {{entity_id: item.entity_id}}) "
+                    "SET n.evidence_json = item.evidence_json, n.status = item.status, n.updated_at = $now "
+                    "RETURN sum(CASE WHEN item.status = 'deprecated' THEN 1 ELSE 0 END) AS affected",
+                    updates=pending_entities,
+                    now=now,
+                ).single()
+                affected += int(result["affected"]) if result else 0
+            if pending_relations:
+                result = tx.run(
+                    f"UNWIND $updates AS item MATCH (n:{RELATION_LABEL} {{relation_id: item.relation_id}}) "
+                    "SET n.evidence_json = item.evidence_json, n.status = item.status, n.updated_at = $now "
+                    "RETURN sum(CASE WHEN item.status = 'deprecated' THEN 1 ELSE 0 END) AS affected",
+                    updates=pending_relations,
+                    now=now,
+                ).single()
+                affected += int(result["affected"]) if result else 0
+            return affected
 
         return self._write(work)
 

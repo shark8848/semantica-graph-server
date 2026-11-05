@@ -199,17 +199,19 @@ class _FakeProvider:
     def is_available(self) -> bool:
         return True
 
+    def generate(self, prompt: str, **kwargs) -> str:
+        assert '"entityTypes"' in prompt
+        return (
+            '{"entities": [{"name": "Alice", "type": "person", "confidence": 0.98}, '
+            '{"name": "Acme", "type": "org", "confidence": 0.99}]}'
+        )
+
 
 class _FakeLLMExtraction:
-    """不触发网络：provider 可用，enhance_entities 把候选类型改写为 org（证明增强生效）。"""
+    """不触发网络：provider 返回按 graphSchema 抽取的实体 JSON。"""
 
     def __init__(self, *args, **kwargs) -> None:
         self.provider = _FakeProvider()
-
-    def enhance_entities(self, text: str, entities: list) -> list:
-        from dataclasses import replace
-
-        return [replace(entity, label="org", confidence=0.99) for entity in entities]
 
 
 def test_llm_gated_off_by_default(svc, monkeypatch):
@@ -240,12 +242,12 @@ def test_llm_enhance_merges_entities(svc, monkeypatch):
     assert result["llm"]["located"] >= 1
     entities = svc.store.list_entities(gid)
     by_name = {e.name: e for e in entities}
-    # 引号候选被 LLM 改写为 org、置信度更新；标题实体不在正文中定位，
-    # 保持规则默认类型（schema 首项 person）与原始置信度
+    # LLM 按 graphSchema 返回 Alice/person、Acme/org；标题未作为实体返回，不落库
+    assert by_name["Alice"].entity_type == "person"
+    assert by_name["Alice"].confidence == pytest.approx(0.98)
     assert by_name["Acme"].entity_type == "org"
     assert by_name["Acme"].confidence == pytest.approx(0.99)
-    assert by_name["Alice 入职记录"].entity_type == "person"
-    assert by_name["Alice 入职记录"].confidence == pytest.approx(1.0)
+    assert "Alice 入职记录" not in by_name
 
 
 def test_task_model_id_precedes_engine_default(svc, monkeypatch):
@@ -278,6 +280,14 @@ def test_llm_adapter_degrades_when_span_missing(monkeypatch):
     assert meta["enabled"] is True
     assert meta["located"] == 0
     assert enhanced == candidates
+
+
+def test_initial_entity_type_rejects_structural_labels():
+    schema = {"entityTypes": [{"type": "产品"}, {"type": "营销场景"}]}
+    assert llm_adapter.initial_entity_type("产品", schema) == "产品"
+    assert llm_adapter.initial_entity_type("营销场景", schema) == "营销场景"
+    assert llm_adapter.initial_entity_type("文档编号", schema) == ""
+    assert llm_adapter.initial_entity_type("第一章 总则", schema) == ""
 
 
 # ---------- 五面接口：RDF/SPARQL ----------

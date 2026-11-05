@@ -28,7 +28,7 @@ set -euo pipefail
 #     宿主机直连用 `bolt://127.0.0.1:<NEO4J_BOLT_PORT>`、浏览器 `http://127.0.0.1:<NEO4J_HTTP_PORT>`。
 #   - 引擎（graph_engine）**缺省就用本库**（`GRAPH_ENGINE_STORE_BACKEND=neo4j`）：引擎容器用
 #     `bolt://host.docker.internal:<NEO4J_BOLT_PORT>`（或同网络容器名 `bolt://neo4j:7687`）连接，
-#     凭据取本文件 / `.env` 的 `NEO4J_PASSWORD`；库不可达时引擎告警降级 SQLite（`GRAPH_ENGINE_DB_PATH`）。
+#     凭据取本文件 / `.env` 的 `NEO4J_PASSWORD`；库不可达时引擎启动失败（显式 sqlite 才回旧口径）。
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"

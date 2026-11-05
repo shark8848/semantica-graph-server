@@ -514,8 +514,15 @@ class SqliteGraphStore:
             lines.append(json.dumps({"kind": "relation", **rec.to_dict()}, ensure_ascii=False))
         return lines
 
-    def deprecate_doc_assets(self, graph_id: str, doc_id: str, active_entity_keys: set[str]) -> int:
-        """增量废弃：仅由该文档贡献、且本次构建未再出现的节点标记 deprecated（不物理删除）。"""
+    def deprecate_doc_assets(
+        self,
+        graph_id: str,
+        doc_id: str,
+        active_entity_keys: set[str],
+        *,
+        active_relation_ids: set[str] | None = None,
+    ) -> int:
+        """增量废弃：仅由该文档贡献、且本次构建未再出现的记录标记 deprecated（不物理删除）。"""
         deprecated = 0
         now = _now_iso()
         with self._lock:
@@ -530,13 +537,41 @@ class SqliteGraphStore:
                 key = f"{rec.entity_type}:{rec.normalized_name}"
                 if key in active_entity_keys:
                     continue
-                if doc_ids != {doc_id}:
-                    continue
+                remaining = [
+                    item
+                    for item in rec.evidence
+                    if str(item.get("docId") or "") != doc_id
+                ]
+                status = "active" if remaining else "deprecated"
                 self._conn.execute(
-                    "UPDATE entities SET status='deprecated', updated_at=? WHERE entity_id=?",
-                    (now, rec.entity_id),
+                    "UPDATE entities SET evidence_json=?, status=?, updated_at=? WHERE entity_id=?",
+                    (json.dumps(remaining, ensure_ascii=False), status, now, rec.entity_id),
                 )
-                deprecated += 1
+                if status == "deprecated":
+                    deprecated += 1
+            if active_relation_ids is not None:
+                rows = self._conn.execute(
+                    "SELECT * FROM relations WHERE graph_id=? AND status='active'", (graph_id,)
+                ).fetchall()
+                for row in rows:
+                    rec = self._row_to_relation(row)
+                    doc_ids = {str(item.get("docId") or "") for item in rec.evidence}
+                    if doc_id not in doc_ids:
+                        continue
+                    if rec.relation_id in active_relation_ids:
+                        continue
+                    remaining = [
+                        item
+                        for item in rec.evidence
+                        if str(item.get("docId") or "") != doc_id
+                    ]
+                    status = "active" if remaining else "deprecated"
+                    self._conn.execute(
+                        "UPDATE relations SET evidence_json=?, status=?, updated_at=? WHERE relation_id=?",
+                        (json.dumps(remaining, ensure_ascii=False), status, now, rec.relation_id),
+                    )
+                    if status == "deprecated":
+                        deprecated += 1
             self._conn.commit()
         return deprecated
 

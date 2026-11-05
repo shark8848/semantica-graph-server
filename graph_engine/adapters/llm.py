@@ -1,13 +1,10 @@
-"""LLM 建图增强适配层：规则候选实体 → semantica ``LLMExtraction`` 增强。
+"""LLM 建图增强适配层：按 graphSchema 从正文抽取带类型的实体。
 
-对应设计文档「后续演进」：接入 semantica ``LLMExtraction``（支持 openai/gemini/
-groq/anthropic/ollama/huggingface_llm）对建图候选做实体级增强（去噪/纠名/补置信）。
+semantica 0.6.5 的 ``LLMExtraction._parse_entity_response`` 只回填 metadata，
+不会采用模型返回的类型；因此本适配层直接调用其 provider，解析模型返回的 JSON。
 
 本模块守卫式依赖：provider 未配置、semantica 不可导入、provider 初始化失败或
-无凭据时一律**确定降级**（返回原候选 + meta 说明），不抛错、不触发网络调用。
-默认关闭：需设置 ``GRAPH_ENGINE_LLM_PROVIDER``（或在调用侧显式传 provider），
-可选 ``GRAPH_ENGINE_LLM_MODEL`` / ``GRAPH_ENGINE_LLM_API_KEY``（缺省走 provider
-原生环境变量，如 ``OPENAI_API_KEY``）。
+无凭据时一律**确定降级**（返回原候选 + meta 说明），不抛错。
 """
 
 from __future__ import annotations
@@ -15,8 +12,11 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from collections.abc import Sequence
 from typing import Any
+
+from ..domain.ids import normalize_name
 
 logger = logging.getLogger("graph_engine.llm")
 
@@ -43,56 +43,154 @@ def _env_bool(key: str, default: bool = False) -> bool:
     return os.environ.get(key, "").strip().lower() in ("1", "true", "yes") if os.environ.get(key) else default
 
 
-def _extractor(*, provider: str, model: str | None, api_key: str | None, allowed_types: Sequence[str]) -> Any:
-    """构造 semantica ``LLMExtraction``；给了白名单就顺带把「只能用这些类型」写进提示词。
-
-    只重写提示词构造（``_build_entity_prompt``）：不新增 LLM 调用、不改解析口径。
-    白名单外的标签仍有 :func:`enhance_text_entities` 的钳制兜底，故这里失败也不影响正确性。
-    """
+def _extractor(*, provider: str, model: str | None, api_key: str | None) -> Any:
+    """构造 semantica ``LLMExtraction``，仅复用其 provider 初始化能力。"""
     from semantica.semantic_extract import LLMExtraction
 
-    allowed = [str(item).strip() for item in allowed_types if str(item).strip()]
-    if not allowed:
-        return LLMExtraction(provider=provider, model=model, api_key=api_key)
-
-    class _SchemaGuidedLLMExtraction(LLMExtraction):  # type: ignore[misc, valid-type]
-        """把 graphSchema 的实体类型白名单追加到增强提示词末尾。"""
-
-        def _build_entity_prompt(self, text: str, entities: Any) -> str:
-            base = super()._build_entity_prompt(text, entities)
-            return (
-                f"{base}\n\nEach entity's `label` MUST be exactly one of the following "
-                f"(graphSchema declared entity types): {json.dumps(allowed, ensure_ascii=False)}"
-            )
-
-    return _SchemaGuidedLLMExtraction(provider=provider, model=model, api_key=api_key)
+    return LLMExtraction(provider=provider, model=model, api_key=api_key)
 
 
-def _to_span(candidate: dict[str, Any], text: str) -> tuple[Any | None, int]:
-    """候选实体 dict → semantica span Entity（仅当名称确在文本中可定位）。
+def _entity_type_specs(
+    schema: dict[str, Any] | None, allowed_types: Sequence[str] = ()
+) -> list[dict[str, Any]]:
+    """graphSchema 实体类型 → 精简提示词/匹配规格。"""
+    specs: list[dict[str, Any]] = []
+    for item in (schema or {}).get("entityTypes") or []:
+        if not isinstance(item, dict):
+            continue
+        type_name = str(item.get("type") or "").strip()
+        if not type_name:
+            continue
+        properties = [
+            str(prop.get("name") or "").strip()
+            for prop in (item.get("properties") or [])
+            if isinstance(prop, dict) and str(prop.get("name") or "").strip()
+        ]
+        specs.append(
+            {
+                "type": type_name,
+                "name": str(item.get("name") or type_name).strip(),
+                "description": str(item.get("description") or "").strip()[:400],
+                "properties": properties[:30],
+                "aliases": [str(x).strip() for x in (item.get("aliases") or []) if str(x).strip()],
+            }
+        )
+    if specs:
+        return specs
+    return [
+        {
+            "type": str(item).strip(),
+            "name": str(item).strip(),
+            "description": "",
+            "properties": [],
+            "aliases": [],
+        }
+        for item in allowed_types
+        if str(item).strip()
+    ]
 
-    返回 (Entity|None, 定位数)：标题等不在原文出现的候选不做 LLM 增强，
-    保持原样透传（增强只对可回证文本的候选生效）。
-    """
-    name = str(candidate.get("name") or "").strip()
-    if not name or not text:
-        return None, 0
-    start = text.find(name)
-    if start < 0:
-        return None, 0
-    from semantica.semantic_extract.ner_extractor import Entity
 
+def _type_keys(spec: dict[str, Any]) -> set[str]:
+    keys = {normalize_name(spec.get("type")), normalize_name(spec.get("name"))}
+    keys.update(normalize_name(item) for item in spec.get("aliases") or [])
+    return {item for item in keys if item}
+
+
+def initial_entity_type(name: str, schema: dict[str, Any] | None) -> str:
+    """无 LLM 时的保守分类：单类型直接采用；多类型只在名称精确命中时采用。"""
+    if _is_structural_name(name):
+        return ""
+    specs = _entity_type_specs(schema)
+    if not specs:
+        return "concept"
+    if len(specs) == 1:
+        return specs[0]["type"]
+    key = normalize_name(name)
+    matches = [spec["type"] for spec in specs if key and key in _type_keys(spec)]
+    return matches[0] if len(matches) == 1 else ""
+
+
+def _entity_prompt(text: str, candidates: list[dict[str, Any]], specs: list[dict[str, Any]]) -> str:
+    """构造可回证的实体抽取提示词；文本/结构均以 JSON 数据段注入。"""
+    schema_payload = {
+        "entityTypes": [
+            {
+                "type": spec["type"],
+                "description": spec["description"],
+                "properties": spec["properties"],
+            }
+            for spec in specs
+        ]
+    }
+    payload = {
+        "graphSchema": schema_payload,
+        "text": text,
+        "candidateTerms": [str(item.get("name") or "") for item in candidates if item.get("name")],
+    }
     return (
-        Entity(
-            text=name,
-            label=str(candidate.get("type") or candidate.get("entityType") or "concept"),
-            start_char=start,
-            end_char=start + len(name),
-            confidence=float(candidate.get("confidence") or 1.0),
-            metadata={},
-        ),
-        1,
+        "You are an ontology-guided entity extractor for a knowledge graph.\n"
+        "Use the supplied graphSchema and document text. Extract only concrete entities that are "
+        "explicitly supported by the text and belong to one declared entity type.\n"
+        "Rules:\n"
+        "1. `type` MUST exactly equal one graphSchema.entityTypes[].type.\n"
+        "2. Exclude document headings, chapter/article numbers, table headers, units, sentence fragments, "
+        "and generic structural labels such as 'document number' or 'policy level'.\n"
+        "3. Use type descriptions and properties to disambiguate; do not guess a type just because a "
+        "substring appears in the text.\n"
+        "4. Candidate terms are hints only; omit any candidate that is not a real instance. You may also "
+        "extract additional concrete entities named in the text.\n"
+        "5. Return JSON only, with no prose or markdown: "
+        '{"entities":[{"name":"...","type":"...","confidence":0.0}]}\n'
+        "INPUT JSON:\n"
+        + json.dumps(payload, ensure_ascii=False)
     )
+
+
+_JSON_FENCE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
+_STRUCTURAL_NAME = re.compile(
+    r"^(?:第[0-9一二三四五六七八九十百千]+[章节条款篇部]|[0-9]+(?:\.[0-9]+)+[\s、.．])"
+)
+_STRUCTURAL_LABELS = {
+    "文档编号", "文件编号", "政策层级", "上位依据", "下游文档", "目录", "前言",
+    "总则", "说明", "附件", "附录", "编号", "序号", "单位", "备注",
+}
+
+
+def _is_structural_name(name: str) -> bool:
+    text = str(name or "").strip()
+    return text in _STRUCTURAL_LABELS or bool(_STRUCTURAL_NAME.match(text))
+
+
+def _parse_entities_response(response: str) -> list[dict[str, Any]] | None:
+    """解析模型 JSON；支持纯 JSON、代码围栏与前后夹带少量文本。失败返回 None。"""
+    raw = str(response or "").strip()
+    if not raw:
+        return None
+    raw = _JSON_FENCE.sub("", raw).strip()
+    candidates = [raw]
+    first_object, last_object = raw.find("{"), raw.rfind("}")
+    if first_object >= 0 and last_object > first_object:
+        candidates.append(raw[first_object : last_object + 1])
+    first_array, last_array = raw.find("["), raw.rfind("]")
+    if first_array >= 0 and last_array > first_array:
+        candidates.append(raw[first_array : last_array + 1])
+    for candidate in candidates:
+        try:
+            payload = json.loads(candidate)
+        except (TypeError, ValueError):
+            continue
+        items = payload.get("entities") if isinstance(payload, dict) else payload
+        if isinstance(items, list):
+            return [item for item in items if isinstance(item, dict)]
+    return None
+
+
+def _confidence(item: dict[str, Any], default: float = 1.0) -> float:
+    try:
+        value = float(item.get("confidence"))
+    except (TypeError, ValueError):
+        return default
+    return round(min(max(value, 0.0), 1.0), 4)
 
 
 def enhance_text_entities(
@@ -103,16 +201,9 @@ def enhance_text_entities(
     model: str = "",
     api_key: str = "",
     allowed_types: Sequence[str] = (),
+    schema: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """LLM 增强文本建图候选实体。
-
-    ``allowed_types``（graphSchema 声明实体类型）非空时：提示词限定标签取值，且返回值的
-    ``type`` 一律钳制在声明集合内（白名单外的自由标签回落到候选原类型）。
-
-    返回 (增强后候选列表, meta)。未启用/provider 缺失/不可用时的降级 meta 形态：
-    ``{"enabled": false, "reason": ...}``；启用成功：
-    ``{"enabled": true, "provider", "model", "input", "enhanced", "unavailable"?}``。
-    """
+    """按 graphSchema 抽取实体；未返回或类型越界的候选不落库。"""
     prov = str(provider or os.environ.get("GRAPH_ENGINE_LLM_PROVIDER", "") or "").strip()
     if not prov:
         return list(candidates), {
@@ -125,14 +216,24 @@ def enhance_text_entities(
     model_name = str(model or os.environ.get("GRAPH_ENGINE_LLM_MODEL", "") or "").strip() or None
     key = str(api_key or os.environ.get("GRAPH_ENGINE_LLM_API_KEY", "") or "").strip() or None
 
-    spans: list[Any] = []
-    located = 0
-    for candidate in candidates:
-        span, found = _to_span(candidate, text or "")
-        located += found
-        if span is not None:
-            spans.append(span)
-    if not spans:
+    specs = _entity_type_specs(schema, allowed_types)
+    allowed = {spec["type"] for spec in specs}
+    located = sum(
+        1
+        for item in candidates
+        if str(item.get("name") or "").strip()
+        and str(item.get("name") or "").strip() in (text or "")
+    )
+    if not allowed:
+        return list(candidates), {
+            "enabled": True,
+            "provider": prov,
+            "model": model_name or "",
+            "reason": "graphSchema 未声明实体类型，跳过 LLM 抽取",
+            "located": located,
+            "enhanced": 0,
+        }
+    if located == 0:
         return list(candidates), {
             "enabled": True,
             "provider": prov,
@@ -141,11 +242,8 @@ def enhance_text_entities(
             "located": 0,
         }
 
-    allowed = {str(item).strip() for item in allowed_types if str(item).strip()}
     try:
-        extraction = _extractor(
-            provider=prov, model=model_name, api_key=key, allowed_types=sorted(allowed)
-        )
+        extraction = _extractor(provider=prov, model=model_name, api_key=key)
     except Exception as exc:  # pragma: no cover - 双保险（LLMExtraction 内部已吞错）
         logger.warning("LLMExtraction 初始化失败：%s", exc)
         return list(candidates), {"enabled": False, "reason": f"LLMExtraction 初始化失败：{exc}"}
@@ -160,41 +258,65 @@ def enhance_text_entities(
             "enhanced": 0,
         }
 
-    enhanced = extraction.enhance_entities(str(text or ""), spans)
-    if not isinstance(enhanced, list):
-        enhanced = []
+    prompt = _entity_prompt(str(text or ""), candidates, specs)
+    try:
+        response = extraction.provider.generate(prompt, temperature=0)
+    except Exception as exc:  # noqa: BLE001 - LLM 失败不阻断建图
+        logger.warning("LLM 实体抽取失败：%s", exc)
+        return list(candidates), {
+            "enabled": True,
+            "provider": prov,
+            "model": model_name or "",
+            "reason": f"LLM 调用失败：{exc}",
+            "located": located,
+            "enhanced": 0,
+        }
+    parsed = _parse_entities_response(response)
+    if parsed is None:
+        return list(candidates), {
+            "enabled": True,
+            "provider": prov,
+            "model": model_name or "",
+            "reason": "LLM 返回不是可解析的 JSON，保持原候选",
+            "located": located,
+            "enhanced": 0,
+        }
 
-    # 按候选原名合并增强结果：以原候选为底（保留 docId 等字段），
-    # 采用 LLM 返回的名称/类型/置信；未返回的候选原样保留，改名/新增实体追加。
-    by_name: dict[str, dict[str, Any]] = {}
-    for candidate in candidates:
-        by_name[str(candidate.get("name") or "")] = dict(candidate)
-
+    by_name = {normalize_name(item.get("name")): dict(item) for item in candidates}
+    default_doc_id = next((str(item.get("docId") or "") for item in candidates if item.get("docId")), "")
     output: list[dict[str, Any]] = []
-    for entity in enhanced:
-        base = by_name.pop(str(entity.text or ""), None) or {}
-        name = str(entity.text or "").strip() or str(base.get("name") or "")
-        label = str(entity.label or "").strip()
-        base_type = str(base.get("type") or "")
-        if allowed and label not in allowed:
-            # LLM 的自由标签不在 graphSchema 白名单内：回落候选原类型（引擎按 schema 选定）
-            label = base_type
-        if not label or (label == "concept" and base_type not in ("", "concept")):
-            label = base_type or label or "concept"
-        if allowed and label not in allowed:
-            label = base_type if base_type in allowed else ""
-        merged: dict[str, Any] = {**base, "name": name, "type": label}
-        if entity.confidence is not None:
-            merged["confidence"] = float(entity.confidence)
+    seen: set[str] = set()
+    for entity in parsed:
+        if entity.get("drop") is True or entity.get("keep") is False:
+            continue
+        name = str(entity.get("name") or entity.get("text") or "").strip()
+        label = str(entity.get("type") or entity.get("label") or "").strip()
+        name_key = normalize_name(name)
+        if (
+            not name
+            or _is_structural_name(name)
+            or name not in str(text or "")
+            or label not in allowed
+            or name_key in seen
+        ):
+            continue
+        base = by_name.get(name_key, {})
+        merged: dict[str, Any] = {
+            **base,
+            "name": str(base.get("name") or name),
+            "type": label,
+            "docId": str(base.get("docId") or default_doc_id),
+            "confidence": _confidence(entity, float(base.get("confidence") or 1.0)),
+        }
+        seen.add(name_key)
         output.append(merged)
-    for leftover in by_name.values():
-        output.append(leftover)
 
     return output, {
         "enabled": True,
         "provider": prov,
         "model": model_name or "",
         "located": located,
-        "enhanced": len(enhanced),
+        "enhanced": len(output),
+        "dropped": max(0, len(candidates) - len(output)),
         "total": len(output),
     }

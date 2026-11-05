@@ -1,6 +1,6 @@
 """运行时单例：存储与服务全局共享（HTTP/gRPC/Celery/MCP/CLI 复用同一实例）。
 
-存储经 `persistence.create_store` 按后端构造（缺省 Neo4j，不可用降级 SQLite）；
+存储经 `persistence.create_store` 按后端构造（缺省 Neo4j，不可用直接失败）；
 显式 `db_path` 时固定 SQLite（CLI `--db-path` 与既有测试口径）。
 """
 

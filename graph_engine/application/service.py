@@ -46,24 +46,30 @@ def _schema_relation_type(schema: dict[str, Any]) -> str:
     return relation_type_for(schema)
 
 
-def _clamp_entity_types(
-    entities: list[dict[str, Any]], declared: list[str], default_type: str
-) -> tuple[list[dict[str, Any]], int]:
-    """把候选实体的 ``type`` 收敛到 graphSchema 声明的实体类型集合（声明为空时不拦）。
-
-    LLM 增强可能给出自由标签（person / product…）：不收敛就会一路带到 core 触发
-    ``250003`` 让**整批构建**失败。收敛口径 = 换 ``default_type``（声明集合的首个类型）。
-    返回 (候选列表, 被收敛条数)。
-    """
+def _filter_entity_types(
+    entities: list[dict[str, Any]], declared: list[str], fallback_type: str
+) -> tuple[list[dict[str, Any]], int, int]:
+    """按声明类型收敛候选：单类型兜底，多类型丢弃未分类项。"""
     allowed = {str(item).strip() for item in declared if str(item).strip()}
     if not allowed:
-        return entities, 0
+        return entities, 0, 0
     clamped = 0
+    dropped = 0
+    output: list[dict[str, Any]] = []
     for item in entities:
-        if isinstance(item, dict) and str(item.get("type") or "").strip() not in allowed:
-            item["type"] = default_type
+        if not isinstance(item, dict):
+            continue
+        entity_type = str(item.get("type") or "").strip()
+        if entity_type in allowed:
+            output.append(item)
+            continue
+        if fallback_type in allowed:
+            item["type"] = fallback_type
+            output.append(item)
             clamped += 1
-    return entities, clamped
+            continue
+        dropped += 1
+    return output, clamped, dropped
 
 
 def _now_iso() -> str:
@@ -234,6 +240,29 @@ class GraphEngineService:
     def _require_graph(self, graph_id_value: str) -> GraphMeta:
         return self.store.get_graph_or_raise(graph_id_value)
 
+    def _deprecate_rebuilt_assets(
+        self, graph_id_value: str, doc_id: str, result: dict[str, Any]
+    ) -> int:
+        """把本次构建未再出现的同文档旧实体/关系标记废弃（不跨文档误伤）。"""
+        if not doc_id:
+            return 0
+        active_entity_keys = {
+            f"{str(item.get('type') or '')}:{str(item.get('normalizedName') or '')}"
+            for item in result.get("entities") or []
+            if isinstance(item, dict) and str(item.get("type") or "").strip()
+        }
+        active_relation_ids = {
+            str(item.get("relationId") or "")
+            for item in result.get("relations") or []
+            if isinstance(item, dict) and str(item.get("relationId") or "").strip()
+        }
+        return self.store.deprecate_doc_assets(
+            graph_id_value,
+            doc_id,
+            active_entity_keys,
+            active_relation_ids=active_relation_ids,
+        )
+
     def build_from_records(
         self,
         graph_id_value: str,
@@ -390,11 +419,18 @@ class GraphEngineService:
             for e in (schema.get("entityTypes") or [])
             if isinstance(e, dict) and str(e.get("type", "")).strip()
         ]
-        default_type = entity_types[0] if entity_types else "concept"
+        if len(entity_types) == 1:
+            fallback_type = entity_types[0]
+        elif not entity_types or "concept" in entity_types:
+            fallback_type = "concept"
+        else:
+            fallback_type = ""
 
         entities: list[dict[str, Any]] = []
         title = (title or "").strip() or "未命名文档"
-        entities.append({"name": title, "type": default_type, "docId": doc_id})
+        entities.append(
+            {"name": title, "type": adapters.initial_entity_type(title, schema), "docId": doc_id}
+        )
 
         # 规则候选：markdown 结构性术语（标题/粗体/行内代码）+「引号词」（见 adapters.entities）。
         # 关系抽取只让**能在正文定位**的实体参与共现，故候选必须覆盖正文术语，否则只剩标题 → 0 条边。
@@ -404,23 +440,39 @@ class GraphEngineService:
             if key in seen:
                 continue
             seen.add(key)
-            entities.append({"name": item["name"], "type": default_type, "docId": doc_id})
+            entities.append(
+                {
+                    "name": item["name"],
+                    "type": adapters.initial_entity_type(item["name"], schema),
+                    "docId": doc_id,
+                }
+            )
 
         llm_meta: dict[str, Any] | None = None
         if llm:
             entities, llm_meta = adapters.enhance_text_entities(
-                text or "", entities, model=model_id, allowed_types=entity_types
+                text or "",
+                entities,
+                model=model_id,
+                allowed_types=entity_types,
+                schema=schema,
             )
+            for item in entities:
+                item["docId"] = str(item.get("docId") or doc_id)
 
         # P4：人工修正沉淀的抽取约束（改名 / 锁类型 / 黑名单 / 样例），在稳定 ID 派生之前收敛。
         profile = self._absorb_constraints(graph_id_value, constraints)
         constraint_stats: dict[str, int] | None = None
         if not profile.is_empty():
-            entities, constraint_stats = profile.apply_candidates(entities, default_type=default_type)
+            entities, constraint_stats = profile.apply_candidates(
+                entities, default_type=fallback_type
+            )
 
         # graphSchema 声明了实体类型时收敛候选（放在约束之后 = 人工锁定的类型已经生效）：
         # LLM 自由标签 / 约束里的历史值都不得带出声明集合，否则 core 会整批 250003。
-        entities, clamped_types = _clamp_entity_types(entities, entity_types, default_type)
+        entities, clamped_types, dropped_types = _filter_entity_types(
+            entities, entity_types, fallback_type
+        )
 
         # 关系抽取（规则共现，llm 开启时叠加 semantica 增强）：端点为实体稳定 ID，
         # 类型受 graphSchema + 人工确认样例约束，证据带 docId + 片段
@@ -431,6 +483,7 @@ class GraphEngineService:
             graph_id_value=graph_id_value,
             doc_id=doc_id,
             llm=bool(llm),
+            model_id=model_id,
             type_resolver=(
                 (lambda left, right: profile.relation_type_for(
                     str(left.get("name") or ""), str(right.get("name") or ""), _schema_relation_type(schema)
@@ -447,8 +500,12 @@ class GraphEngineService:
             doc_id=doc_id,
             constraints=constraints,
         )
+        if doc_id:
+            result["deprecated"] = self._deprecate_rebuilt_assets(graph_id_value, doc_id, result)
         if clamped_types:
             result.setdefault("types", {})["clamped"] = clamped_types
+        if dropped_types:
+            result.setdefault("types", {})["dropped"] = dropped_types
         if llm_meta:
             result["llm"] = llm_meta
         if constraint_stats is not None:
@@ -468,18 +525,14 @@ class GraphEngineService:
             graph_id_value, entities=entities, relations=relations, doc_id=doc_id, merge=True
         )
         if doc_id:
-            active_keys = {
-                f"{rec.entity_type}:{rec.normalized_name}"
-                for rec in self.store.list_entities(graph_id_value)
-                if rec.doc_id == doc_id or any(str(e.get("docId") or "") == doc_id for e in rec.evidence)
-            }
-            deprecated = self.store.deprecate_doc_assets(graph_id_value, doc_id, active_keys)
-            result["deprecated"] = deprecated
+            result["deprecated"] = self._deprecate_rebuilt_assets(graph_id_value, doc_id, result)
         return result
 
     def deprecate_doc(self, graph_id_value: str, *, doc_id: str) -> dict[str, Any]:
         meta = self._require_graph(graph_id_value)
-        deprecated = self.store.deprecate_doc_assets(graph_id_value, doc_id, set())
+        deprecated = self.store.deprecate_doc_assets(
+            graph_id_value, doc_id, set(), active_relation_ids=set()
+        )
         result = {"graphId": graph_id_value, "docId": doc_id, "deprecated": deprecated}
         # 空记录回写 = core 侧同口径 doc 级废弃（实体/关系对称；未启用时无副作用）
         writeback = core_writeback.write_assets(
@@ -799,13 +852,21 @@ class GraphEngineService:
                     doc_id=str(payload.get("docId") or ""),
                 )
             elif task == "build_text":
+                raw_llm = payload.get("llm")
                 result = self.build_from_text(
                     graph_id_value,
                     text=str(payload.get("text") or ""),
                     file_id=str(payload.get("fileId") or ""),
                     doc_id=str(payload.get("docId") or ""),
                     title=str(payload.get("title") or ""),
+                    llm=(
+                        None
+                        if raw_llm is None
+                        else str(raw_llm).strip().lower() in ("1", "true", "yes", "on")
+                    ),
+                    constraints=payload.get("constraints") or None,
                     schema=payload.get("graphSchema") or None,
+                    model_id=str(payload.get("modelId") or payload.get("model_id") or ""),
                 )
             elif task == "merge":
                 result = self.merge_records(

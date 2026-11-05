@@ -88,7 +88,7 @@ class Settings:
     semantica_enabled: bool = field(
         default_factory=lambda: os.environ.get("GRAPH_ENGINE_SEMANTICA", "1") != "0"
     )
-    # 图存储后端：缺省 neo4j（外部图库 Bolt）；不可用时由持久化工厂告警降级 SQLite
+    # 图存储后端：缺省 neo4j（外部图库 Bolt）；不可用时启动失败，显式 sqlite 才回旧口径
     store_backend: str = field(default_factory=lambda: _env("GRAPH_ENGINE_STORE_BACKEND", "neo4j"))
     # 检索后端：builtin = 内置词法（零依赖，缺省）；none = 不注入后端（/search 恒为确定降级）
     retrieval_backend: str = field(

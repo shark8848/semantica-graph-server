@@ -122,7 +122,8 @@ with GraphEngineClient("http://127.0.0.1:18010") as client:
 - 图存储后端 **Neo4j（缺省）**：`bash scripts/build_neo4j.sh` 准备 `ikc-neo4j:<版本>` 镜像（上游官方镜像不重编，
   缺省导出离线包）；`bash scripts/docker-run-neo4j.sh {start,status,logs,restart,stop}` 管理独立容器
   （`--restart unless-stopped`，宿主重启自动拉起；7474 Browser / 7687 Bolt）。
-  引擎侧连接见 `docker/.env.example` 的 `GRAPH_ENGINE_NEO4J_*`；不可达时告警降级 SQLite（`GRAPH_ENGINE_DB_PATH`）
+  引擎侧连接见 `docker/.env.example` 的 `GRAPH_ENGINE_NEO4J_*`；显式 Neo4j 不可达时启动失败，
+  需回 SQLite 时显式设 `GRAPH_ENGINE_STORE_BACKEND=sqlite`
 
 ### 富文本正文抽取
 

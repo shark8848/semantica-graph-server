@@ -1,6 +1,6 @@
 """存储后端选择与 Neo4j 实现回归。
 
-工厂用例（无需图库）：显式 db_path / sqlite / 未知后端 / 驱动缺失 / 图库不可达 → 一律 SQLite 兜底。
+工厂用例（无需图库）：显式 db_path / sqlite 走 SQLite；未知后端 / 驱动缺失 / 图库不可达直接失败。
 Neo4j 用例需一个**可达**的图库，取 `GRAPH_ENGINE_NEO4J_*`（缺省 `bolt://127.0.0.1:7687`，口令为空
 即认证失败 → 自动 skip）。本地跑法（栈里的 ikc-neo4j）：
 
@@ -29,7 +29,7 @@ SCHEMA = {
 }
 
 
-# ---------- 工厂：后端选择与降级（无需图库） ----------
+# ---------- 工厂：后端选择与 fail-fast（无需图库） ----------
 
 
 def test_explicit_db_path_always_sqlite(tmp_path, monkeypatch):
@@ -44,24 +44,27 @@ def test_backend_sqlite(tmp_path, monkeypatch):
     assert isinstance(create_store(), SqliteGraphStore)
 
 
-def test_unknown_backend_falls_back(tmp_path, monkeypatch):
+def test_unknown_backend_raises(tmp_path, monkeypatch):
     monkeypatch.setenv("GRAPH_ENGINE_STORE_BACKEND", "falkordb")
     monkeypatch.setenv("GRAPH_ENGINE_DATA_DIR", str(tmp_path))
-    assert isinstance(create_store(), SqliteGraphStore)
+    with pytest.raises(RuntimeError, match="未知存储后端"):
+        create_store()
 
 
-def test_driver_missing_falls_back(tmp_path, monkeypatch):
+def test_driver_missing_raises(tmp_path, monkeypatch):
     monkeypatch.setenv("GRAPH_ENGINE_STORE_BACKEND", "neo4j")
     monkeypatch.setenv("GRAPH_ENGINE_DATA_DIR", str(tmp_path))
     monkeypatch.setattr(persistence, "neo4j_available", lambda: False)
-    assert isinstance(create_store(), SqliteGraphStore)
+    with pytest.raises(RuntimeError, match="Neo4j 驱动不可用"):
+        create_store()
 
 
-def test_unreachable_neo4j_falls_back(tmp_path, monkeypatch):
+def test_unreachable_neo4j_raises(tmp_path, monkeypatch):
     monkeypatch.setenv("GRAPH_ENGINE_STORE_BACKEND", "neo4j")
     monkeypatch.setenv("GRAPH_ENGINE_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("GRAPH_ENGINE_NEO4J_URI", "bolt://127.0.0.1:9")  # 保留端口，必拒
-    assert isinstance(create_store(), SqliteGraphStore)
+    with pytest.raises(RuntimeError, match="Neo4j 不可达"):
+        create_store()
 
 
 # ---------- Neo4j：真实图库回归 ----------

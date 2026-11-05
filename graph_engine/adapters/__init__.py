@@ -1,5 +1,5 @@
 from .entities import candidate_terms
-from .llm import enhance_text_entities, llm_modules_available
+from .llm import enhance_text_entities, initial_entity_type, llm_modules_available
 from .ontology import (
     ONTOLOGY_EXPORT_FORMATS,
     export_ontology as export_ontology_artifact,
@@ -22,6 +22,7 @@ __all__ = [
     "run_sparql",
     "candidate_terms",
     "enhance_text_entities",
+    "initial_entity_type",
     "llm_modules_available",
     "extract_text_relations",
     "relation_type_for",

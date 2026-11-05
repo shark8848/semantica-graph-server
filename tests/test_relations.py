@@ -84,6 +84,40 @@ def test_relation_type_follows_schema(svc, relation_types, expected):
     assert {item["type"] for item in result["relations"]} == {expected}
 
 
+def test_relation_type_respects_declared_endpoints(svc):
+    schema = {
+        "entityTypes": [{"type": "营销场景"}, {"type": "产品"}],
+        "relationTypes": [
+            {"type": "containProduct", "sourceTypes": ["营销场景"], "targetTypes": ["产品"]}
+        ],
+    }
+    gid = _create(svc, schema=schema, kb_id="kb_rel_endpoints")
+    result = svc.build_from_text(gid, text="「营销场景」包含「产品」。", doc_id="doc1")
+    assert [item["type"] for item in result["relations"]] == ["containProduct"]
+    edge = result["relations"][0]
+    assert edge["sourceEntityId"] == entity_id(gid, "营销场景", normalize_name("营销场景"))
+    assert edge["targetEntityId"] == entity_id(gid, "产品", normalize_name("产品"))
+
+
+def test_relation_endpoint_direction_can_be_swapped_and_invalid_pairs_are_dropped(svc):
+    schema = {
+        "entityTypes": [{"type": "营销场景"}, {"type": "产品"}, {"type": "客户"}],
+        "relationTypes": [
+            {"type": "containProduct", "sourceTypes": ["营销场景"], "targetTypes": ["产品"]}
+        ],
+    }
+    gid = _create(svc, schema=schema, kb_id="kb_rel_endpoint_swap")
+    result = svc.build_from_text(gid, text="「产品」属于「营销场景」。", doc_id="doc1")
+    edge = result["relations"][0]
+    assert edge["type"] == "containProduct"
+    assert edge["sourceEntityId"] == entity_id(gid, "营销场景", normalize_name("营销场景"))
+    assert edge["targetEntityId"] == entity_id(gid, "产品", normalize_name("产品"))
+
+    gid = _create(svc, schema=schema, kb_id="kb_rel_endpoint_invalid")
+    result = svc.build_from_text(gid, text="「产品」属于「客户」。", doc_id="doc1")
+    assert result["relations"] == []
+
+
 def test_single_entity_produces_no_relation(svc):
     gid = _create(svc, kb_id="kb_rel_single")
     result = svc.build_from_text(gid, text="「接入向导」是唯一的实体。", doc_id="doc1")
@@ -129,6 +163,92 @@ def test_adapter_defaults_and_guards():
     assert relations_adapter.extract_text_relations("", [{"name": "甲"}, {"name": "乙"}]) == []
     assert relations_adapter.extract_text_relations("「甲」", [{"name": "甲"}, {"name": "乙"}]) == []
     assert relations_adapter.extract_text_relations("正文。", [{"name": "标题词"}]) == []
+
+
+def test_llm_relation_response_parser_and_endpoint_validation():
+    parsed = relations_adapter._parse_relations_response(
+        '```json\n{"relations":[{"source":"营销场景","target":"产品",'
+        '"type":"containProduct","confidence":0.9}]}\n```'
+    )
+    assert parsed == [
+        {"source": "营销场景", "target": "产品", "type": "containProduct", "confidence": 0.9}
+    ]
+    schema = {
+        "entityTypes": [{"type": "营销场景"}, {"type": "产品"}, {"type": "客户"}],
+        "relationTypes": [
+            {"type": "containProduct", "sourceTypes": ["营销场景"], "targetTypes": ["产品"]}
+        ],
+    }
+    assert relations_adapter._strict_relation_choice(
+        schema, "营销场景", "产品", "containProduct"
+    ) == ("containProduct", False)
+    assert relations_adapter._strict_relation_choice(
+        schema, "产品", "营销场景", "containProduct"
+    ) == ("containProduct", True)
+    assert relations_adapter._strict_relation_choice(
+        schema, "产品", "客户", "containProduct"
+    ) is None
+
+
+def test_extract_text_relations_passes_model_to_llm(monkeypatch):
+    captured: dict = {}
+    schema = {
+        "entityTypes": [{"type": "营销场景"}, {"type": "产品"}],
+        "relationTypes": [
+            {"type": "containProduct", "sourceTypes": ["营销场景"], "targetTypes": ["产品"]}
+        ],
+    }
+
+    def fake_llm(text, located, *, schema, doc_id, model_id="", provider="", api_key=""):
+        captured["model_id"] = model_id
+        source = next(item for item in located if item["name"] == "营销场景")
+        target = next(item for item in located if item["name"] == "产品")
+        return {
+            tuple(sorted((source["id"], target["id"]))): relations_adapter._pair(
+                source,
+                target,
+                relation_type="containProduct",
+                doc_id=doc_id,
+                snippet=text,
+                method="llm_schema",
+            )
+        }
+
+    monkeypatch.setattr(relations_adapter, "_llm_pairs", fake_llm)
+    result = relations_adapter.extract_text_relations(
+        "「营销场景」包含「产品」。",
+        [{"name": "营销场景", "type": "营销场景"}, {"name": "产品", "type": "产品"}],
+        schema=schema,
+        graph_id_value="graph_llm",
+        doc_id="doc1",
+        llm=True,
+        model_id="task-model",
+    )
+    assert captured["model_id"] == "task-model"
+    assert [item["type"] for item in result] == ["containProduct"]
+
+
+def test_schema_paragraph_fallback_when_llm_returns_empty(monkeypatch):
+    schema = {
+        "entityTypes": [{"type": "营销场景"}, {"type": "产品"}],
+        "relationTypes": [
+            {"type": "containProduct", "sourceTypes": ["营销场景"], "targetTypes": ["产品"]}
+        ],
+    }
+    monkeypatch.setattr(relations_adapter, "_llm_pairs", lambda *args, **kwargs: {})
+    monkeypatch.setattr(relations_adapter, "_semantica_pairs", lambda *args, **kwargs: {})
+    result = relations_adapter.extract_text_relations(
+        "「营销场景」在这一段出现。另一个句子提到「产品」。",
+        [{"name": "营销场景", "type": "营销场景"}, {"name": "产品", "type": "产品"}],
+        schema=schema,
+        graph_id_value="graph_fallback",
+        doc_id="doc1",
+        llm=True,
+        model_id="task-model",
+    )
+    assert len(result) == 1
+    assert result[0]["type"] == "containProduct"
+    assert result[0]["properties"]["methods"] == ["schema_paragraph"]
 
 
 # ---------- ② build 响应回传已决策记录 ----------

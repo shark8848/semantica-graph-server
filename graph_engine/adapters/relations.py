@@ -11,8 +11,8 @@
 2. 定位：只让**能在原文中定位**的实体参与（文档标题等不在正文的实体不产关系）；
 3. 关系对：同一句内共现的实体两两成对，按**无序对去重**（一对一条边）；方向取原文中
    先出现者为 source（同位置按实体 ID 排序定序，保证确定性）；
-4. 类型：schema 声明了 `relationTypes` 时优先取名称含 ``related``/``关联`` 的声明类型，
-   否则取首个声明类型；未声明时用 ``related_to``（与 core/SDK 缺省口径一致）；
+4. 类型：schema 声明了端点约束时按 `sourceTypes/targetTypes` 匹配，匹配不到不落边；
+   仅当全部 relationTypes 都未声明端点时才按名称 related/关联 或首个声明类型兜底；
 5. 置信度：两端实体置信度**取小**；`properties` 记 `cooccurrence`（该对共现次数）与
    `methods`（抽取方法清单）。
 
@@ -23,7 +23,9 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import re
 from typing import Any, Callable
 
@@ -33,6 +35,8 @@ logger = logging.getLogger("graph_engine.relations")
 
 #: 句读切分：中英文句读 + 换行 + 西文句点后空白
 _SENTENCE_SPLIT = re.compile(r"[。！？；!?;\n]+|\.\s+")
+#: 段落切分：空行；仅用于「类型唯一可判定」的关系兜底
+_PARAGRAPH_SPLIT = re.compile(r"\n\s*\n+")
 #: 证据片段截断长度（core 只作展示，不解析）
 _SNIPPET_LIMIT = 200
 #: 未声明 relationTypes 时的缺省关系类型（与 core/SDK 缺省口径一致）
@@ -42,7 +46,7 @@ _SEMANTICA_METHOD = "cooccurrence"
 
 
 def relation_type_for(schema: dict[str, Any] | None) -> str:
-    """关系类型取值：优先声明中名称含 related/关联 者，其次首个声明类型，缺省 related_to。"""
+    """无端点约束时的关系类型兜底：优先 related/关联，其次首个声明类型。"""
     declared = [
         str(item.get("type", "")).strip()
         for item in (schema or {}).get("relationTypes") or []
@@ -57,6 +61,72 @@ def relation_type_for(schema: dict[str, Any] | None) -> str:
     return declared[0]
 
 
+def _declared_relation_specs(schema: dict[str, Any] | None) -> list[dict[str, Any]]:
+    return [
+        item
+        for item in (schema or {}).get("relationTypes") or []
+        if isinstance(item, dict) and str(item.get("type") or "").strip()
+    ]
+
+
+def _relation_endpoints(spec: dict[str, Any]) -> tuple[set[str], set[str]]:
+    return (
+        {str(item).strip() for item in spec.get("sourceTypes") or [] if str(item).strip()},
+        {str(item).strip() for item in spec.get("targetTypes") or [] if str(item).strip()},
+    )
+
+
+def _endpoints_match(spec: dict[str, Any], source_type: str, target_type: str) -> bool:
+    sources, targets = _relation_endpoints(spec)
+    return (not sources or source_type in sources) and (not targets or target_type in targets)
+
+
+def _relation_for_pair(
+    schema: dict[str, Any] | None,
+    source_type: str,
+    target_type: str,
+    preferred: str = "",
+) -> tuple[str, bool] | None:
+    """按端点类型选择关系；无合法约束关系时返回 None。
+
+    返回 ``(relation_type, swapped)``；``swapped=True`` 表示需要反转端点方向。
+    未声明端点约束时保留既有 relation_type_for 口径。
+    """
+    specs = _declared_relation_specs(schema)
+    if not specs:
+        return (preferred or DEFAULT_RELATION_TYPE, False)
+    constrained = [spec for spec in specs if any(_relation_endpoints(spec))]
+    if not constrained:
+        if preferred and preferred in {str(item["type"]) for item in specs}:
+            return preferred, False
+        return relation_type_for(schema), False
+
+    if preferred:
+        match = next(
+            (
+                spec
+                for spec in constrained
+                if str(spec["type"]) == preferred
+                and _endpoints_match(spec, source_type, target_type)
+            ),
+            None,
+        )
+        if match is not None:
+            return str(match["type"]), False
+    for spec in constrained:
+        if _endpoints_match(spec, source_type, target_type):
+            return str(spec["type"]), False
+    for spec in constrained:
+        if _endpoints_match(spec, target_type, source_type):
+            return str(spec["type"]), True
+    unconstrained = [
+        spec for spec in specs if not any(_relation_endpoints(spec))
+    ]
+    if unconstrained:
+        return str(unconstrained[0]["type"]), False
+    return None
+
+
 def _confidence(item: dict[str, Any]) -> float:
     try:
         return float(item.get("confidence"))
@@ -66,6 +136,66 @@ def _confidence(item: dict[str, Any]) -> float:
 
 def _sentences(text: str) -> list[str]:
     return [part.strip() for part in _SENTENCE_SPLIT.split(text or "") if part.strip()]
+
+
+def _paragraphs(text: str) -> list[str]:
+    return [part.strip() for part in _PARAGRAPH_SPLIT.split(text or "") if part.strip()]
+
+
+def _unambiguous_relation_choice(
+    schema: dict[str, Any] | None, source_type: str, target_type: str
+) -> tuple[str, bool] | None:
+    """仅当端点类型只命中一条声明关系时返回；多候选视为不确定。"""
+    matches: set[tuple[str, bool]] = set()
+    for spec in _declared_relation_specs(schema):
+        sources, targets = _relation_endpoints(spec)
+        if not sources and not targets:
+            continue
+        relation_type = str(spec.get("type") or "").strip()
+        if not relation_type:
+            continue
+        if _endpoints_match(spec, source_type, target_type):
+            matches.add((relation_type, False))
+        elif _endpoints_match(spec, target_type, source_type):
+            matches.add((relation_type, True))
+    if len(matches) != 1:
+        return None
+    return next(iter(matches))
+
+
+def _schema_paragraph_pairs(
+    text: str,
+    located: list[dict[str, Any]],
+    *,
+    schema: dict[str, Any] | None,
+    doc_id: str,
+) -> dict[tuple[str, str], dict[str, Any]]:
+    """确定性兜底：同段落共现 + 端点类型唯一匹配时补边（LLM 返回空也不丢关系）。"""
+    pairs: dict[tuple[str, str], dict[str, Any]] = {}
+    for paragraph in _paragraphs(text):
+        probe = paragraph.lower()
+        present = [item for item in located if item["probe"] in probe]
+        if len(present) < 2:
+            continue
+        for left in range(len(present)):
+            for right in range(left + 1, len(present)):
+                source, target = present[left], present[right]
+                choice = _unambiguous_relation_choice(schema, source["type"], target["type"])
+                if choice is None:
+                    continue
+                relation_type, swapped = choice
+                if swapped:
+                    source, target = target, source
+                record = _pair(
+                    source,
+                    target,
+                    relation_type=relation_type,
+                    doc_id=doc_id,
+                    snippet=paragraph,
+                    method="schema_paragraph",
+                )
+                _merge(pairs, record, "schema_paragraph")
+    return pairs
 
 
 def _located_entities(
@@ -137,17 +267,185 @@ def _merge(pairs: dict[tuple[str, str], dict[str, Any]], record: dict[str, Any],
     if current is None:
         pairs[key] = record
         return
+    if method == "llm_schema":
+        # LLM 按 relationTypes 判定的语义类型优先于共现兜底；端点方向也随语义关系走。
+        current["type"] = record["type"]
+        current["sourceEntityId"] = record["sourceEntityId"]
+        current["targetEntityId"] = record["targetEntityId"]
+        current["evidence"] = record["evidence"]
     current["confidence"] = round(max(float(current["confidence"]), float(record["confidence"])), 4)
     current["properties"]["cooccurrence"] += int(record["properties"]["cooccurrence"])
     if method not in current["properties"]["methods"]:
         current["properties"]["methods"].append(method)
 
 
+def _relation_prompt(
+    text: str, located: list[dict[str, Any]], schema: dict[str, Any] | None
+) -> str:
+    """构造受 relationTypes 端点约束的关系抽取提示词。"""
+    relation_types: list[dict[str, Any]] = []
+    for spec in _declared_relation_specs(schema):
+        sources, targets = _relation_endpoints(spec)
+        relation_types.append(
+            {
+                "type": str(spec.get("type") or "").strip(),
+                "name": str(spec.get("name") or spec.get("type") or "").strip(),
+                "description": str(spec.get("description") or "").strip()[:300],
+                "sourceTypes": sorted(sources),
+                "targetTypes": sorted(targets),
+            }
+        )
+    payload = {
+        "graphSchema": {"relationTypes": relation_types},
+        "entities": [{"name": item["name"], "type": item["type"]} for item in located],
+        "text": text,
+    }
+    return (
+        "You are an ontology-guided relation extractor for a knowledge graph.\n"
+        "Use only the supplied entities and graphSchema.relationTypes. Return only relations that are "
+        "explicitly supported by the text.\n"
+        "Rules:\n"
+        "1. `source` and `target` MUST exactly equal names from the supplied entities.\n"
+        "2. `type` MUST exactly equal one graphSchema.relationTypes[].type.\n"
+        "3. The direction MUST satisfy that relation type's sourceTypes/targetTypes; swap source and "
+        "target when the text expresses the reverse direction.\n"
+        "4. Omit any relation whose endpoint types are not allowed or whose evidence is not in the text.\n"
+        "5. Return JSON only, with no prose or markdown: "
+        '{"relations":[{"source":"...","target":"...","type":"...","confidence":0.0}]}\n'
+        "INPUT JSON:\n"
+        + json.dumps(payload, ensure_ascii=False)
+    )
+
+
+def _parse_relations_response(response: str) -> list[dict[str, Any]] | None:
+    """解析模型关系 JSON；支持纯 JSON、代码围栏与前后少量夹带文本。"""
+    raw = str(response or "").strip()
+    if not raw:
+        return None
+    raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.IGNORECASE).strip()
+    candidates = [raw]
+    first_object, last_object = raw.find("{"), raw.rfind("}")
+    if first_object >= 0 and last_object > first_object:
+        candidates.append(raw[first_object : last_object + 1])
+    for candidate in candidates:
+        try:
+            payload = json.loads(candidate)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        items = payload.get("relations")
+        if isinstance(items, list):
+            return [item for item in items if isinstance(item, dict)]
+    return None
+
+
+def _strict_relation_choice(
+    schema: dict[str, Any] | None,
+    source_type: str,
+    target_type: str,
+    preferred: str,
+) -> tuple[str, bool] | None:
+    """LLM 结果按声明类型严格校验；类型或端点不匹配时丢弃，不降级成别的类型。"""
+    specs = _declared_relation_specs(schema)
+    if not specs:
+        return (preferred or DEFAULT_RELATION_TYPE, False)
+    spec = next((item for item in specs if str(item.get("type") or "").strip() == preferred), None)
+    if spec is not None:
+        if _endpoints_match(spec, source_type, target_type):
+            return preferred, False
+        if _endpoints_match(spec, target_type, source_type):
+            return preferred, True
+        return None
+    for item in specs:
+        if _endpoints_match(item, source_type, target_type):
+            return str(item["type"]).strip(), False
+    for item in specs:
+        if _endpoints_match(item, target_type, source_type):
+            return str(item["type"]).strip(), True
+    return None
+
+
+def _evidence_snippet(text: str, source: str, target: str) -> str:
+    source_key, target_key = source.lower(), target.lower()
+    for sentence in _sentences(text):
+        lowered = sentence.lower()
+        if source_key in lowered or target_key in lowered:
+            return sentence
+    return text
+
+
+def _llm_pairs(
+    text: str,
+    located: list[dict[str, Any]],
+    *,
+    schema: dict[str, Any] | None,
+    doc_id: str,
+    model_id: str = "",
+    provider: str = "",
+    api_key: str = "",
+) -> dict[tuple[str, str], dict[str, Any]]:
+    """调用 LLM 按 relationTypes 抽取语义关系；失败或不可用时返回空并交由规则兜底。"""
+    prov = str(provider or os.environ.get("GRAPH_ENGINE_LLM_PROVIDER", "") or "").strip()
+    if not prov or len(located) < 2:
+        return {}
+    model = str(model_id or os.environ.get("GRAPH_ENGINE_LLM_MODEL", "") or "").strip() or None
+    key = str(api_key or os.environ.get("GRAPH_ENGINE_LLM_API_KEY", "") or "").strip() or None
+    try:
+        from .llm import _extractor
+
+        extraction = _extractor(provider=prov, model=model, api_key=key)
+    except Exception as exc:  # noqa: BLE001 - 增强失败不阻断建图
+        logger.warning("LLM 关系抽取初始化失败：%s", exc)
+        return {}
+    if extraction.provider is None or not getattr(extraction.provider, "is_available", lambda: False)():
+        return {}
+    try:
+        response = extraction.provider.generate(
+            _relation_prompt(text, located, schema), temperature=0
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("LLM 关系抽取失败，回落规则结果：%s", exc)
+        return {}
+    parsed = _parse_relations_response(response)
+    if parsed is None:
+        logger.warning("LLM 关系返回不是可解析 JSON，回落规则结果")
+        return {}
+
+    by_name = {normalize_name(item["name"]): item for item in located}
+    pairs: dict[tuple[str, str], dict[str, Any]] = {}
+    for item in parsed:
+        source = by_name.get(normalize_name(str(item.get("source") or "")))
+        target = by_name.get(normalize_name(str(item.get("target") or "")))
+        relation_type = str(item.get("type") or "").strip()
+        if source is None or target is None or source["id"] == target["id"] or not relation_type:
+            continue
+        choice = _strict_relation_choice(schema, source["type"], target["type"], relation_type)
+        if choice is None:
+            continue
+        resolved_type, swapped = choice
+        if swapped:
+            source, target = target, source
+        record = _pair(
+            source,
+            target,
+            relation_type=resolved_type,
+            doc_id=doc_id,
+            snippet=_evidence_snippet(text, source["name"], target["name"]),
+            method="llm_schema",
+        )
+        record["confidence"] = round(
+            min(float(record["confidence"]), _confidence(item)), 4
+        )
+        _merge(pairs, record, "llm_schema")
+    return pairs
+
+
 def _rule_pairs(
     text: str,
     located: list[dict[str, Any]],
     *,
-    relation_type: str,
+    schema: dict[str, Any] | None,
     doc_id: str,
     type_resolver: Callable[[dict[str, Any], dict[str, Any]], str] | None = None,
 ) -> dict[tuple[str, str], dict[str, Any]]:
@@ -165,16 +463,20 @@ def _rule_pairs(
         present.sort(key=lambda pair: (pair[0], pair[1]["id"]))
         for left in range(len(present)):
             for right in range(left + 1, len(present)):
+                source, target = present[left][1], present[right][1]
+                preferred = type_resolver(source, target) if type_resolver is not None else ""
+                choice = _relation_for_pair(schema, source["type"], target["type"], preferred)
+                if choice is None:
+                    continue
+                relation_type, swapped = choice
+                if swapped:
+                    source, target = target, source
                 _merge(
                     pairs,
                     _pair(
-                        present[left][1],
-                        present[right][1],
-                        relation_type=(
-                            type_resolver(present[left][1], present[right][1])
-                            if type_resolver is not None
-                            else relation_type
-                        ),
+                        source,
+                        target,
+                        relation_type=relation_type,
                         doc_id=doc_id,
                         snippet=sentence,
                         method="rule_cooccurrence",
@@ -222,7 +524,6 @@ def _semantica_pairs(
     text: str,
     located: list[dict[str, Any]],
     *,
-    relation_type: str,
     schema: dict[str, Any] | None,
     doc_id: str,
 ) -> dict[tuple[str, str], dict[str, Any]]:
@@ -238,11 +539,7 @@ def _semantica_pairs(
         return {}
 
     by_probe = {item["probe"]: item for item in located}
-    declared = {
-        str(item.get("type", "")).strip()
-        for item in (schema or {}).get("relationTypes") or []
-        if isinstance(item, dict)
-    }
+    declared = {str(item.get("type") or "").strip() for item in _declared_relation_specs(schema)}
     pairs: dict[tuple[str, str], dict[str, Any]] = {}
     for relation in relations:
         subject = getattr(relation, "subject", None)
@@ -252,10 +549,21 @@ def _semantica_pairs(
         if source is None or target is None or source["id"] == target["id"]:
             continue
         predicate = str(getattr(relation, "predicate", "") or "").strip()
+        choice = _relation_for_pair(
+            schema,
+            source["type"],
+            target["type"],
+            predicate if predicate in declared else "",
+        )
+        if choice is None:
+            continue
+        relation_type, swapped = choice
+        if swapped:
+            source, target = target, source
         record = _pair(
             source,
             target,
-            relation_type=predicate if predicate in declared else relation_type,
+            relation_type=relation_type,
             doc_id=doc_id,
             snippet=str(getattr(relation, "context", "") or "") or text,
             method="semantica_cooccurrence",
@@ -275,30 +583,55 @@ def extract_text_relations(
     graph_id_value: str = "",
     doc_id: str = "",
     llm: bool = False,
+    model_id: str = "",
+    provider: str = "",
+    api_key: str = "",
     type_resolver: Callable[[dict[str, Any], dict[str, Any]], str] | None = None,
 ) -> list[dict[str, Any]]:
-    """文本 + 候选实体 → 已决策关系列表（规则共现为主，``llm`` 开启时叠加 semantica 增强）。
+    """文本 + 候选实体 → 已决策关系列表（规则共现为主，``llm`` 开启时叠加语义增强）。
 
     ``type_resolver`` 为人工修正沉淀的关系类型解析器（P4，``ExtractionConstraints``
     提供）；缺省 None 时按 schema 推导的单一类型落边，行为与既有口径一致。
+
+    ``llm=True`` 时先让模型按 ``graphSchema.relationTypes`` 的端点约束抽语义关系，
+    再叠加 semantica 共现；两者失败都只降级，不影响规则结果。
     """
     body = text or ""
     located = _located_entities(body, entities, graph_id_value)
     if len(located) < 2:
         return []
 
-    relation_type = relation_type_for(schema)
     pairs = _rule_pairs(
-        body, located, relation_type=relation_type, doc_id=doc_id, type_resolver=type_resolver
+        body, located, schema=schema, doc_id=doc_id, type_resolver=type_resolver
     )
     if llm:
         try:
+            for record in _llm_pairs(
+                body,
+                located,
+                schema=schema,
+                doc_id=doc_id,
+                model_id=model_id,
+                provider=provider,
+                api_key=api_key,
+            ).values():
+                _merge(pairs, record, "llm_schema")
+        except Exception as exc:  # noqa: BLE001 - 增强失败回落规则结果，不阻断建图
+            logger.warning("LLM 关系增强失败，回落规则结果：%s", exc)
+        try:
             for record in _semantica_pairs(
-                body, located, relation_type=relation_type, schema=schema, doc_id=doc_id
+                body, located, schema=schema, doc_id=doc_id
             ).values():
                 _merge(pairs, record, "semantica_cooccurrence")
         except Exception as exc:  # noqa: BLE001 - 增强失败回落规则结果，不阻断建图
             logger.warning("semantica 关系增强失败，回落规则结果：%s", exc)
+        try:
+            for record in _schema_paragraph_pairs(
+                body, located, schema=schema, doc_id=doc_id
+            ).values():
+                _merge(pairs, record, "schema_paragraph")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("schema 段落关系兜底失败：%s", exc)
 
     for record in pairs.values():
         record["properties"]["methods"] = sorted(set(record["properties"]["methods"]))

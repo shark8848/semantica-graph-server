@@ -23,7 +23,7 @@ open-ikc 的图谱服务能力可消费本引擎。
 - `graph_engine/domain/models.py` — 图谱资产的**引擎内部记录类型**；线缆形状（camelCase）经
   `ikc-sdk-lib` 图谱模型校验后序列化，字段清单不在本仓维护（见 §依赖契约（`ikc-sdk-lib`））。
 - `graph_engine/persistence/` — 存储实现：`neo4j_store.py`（缺省后端，Neo4j Bolt 镜像落库）与
-  `sqlite_store.py`（降级/单机口径）；`create_store()` 按 `GRAPH_ENGINE_STORE_BACKEND` 选择，连接失败告警降级。
+  `sqlite_store.py`（显式单机口径）；`create_store()` 按 `GRAPH_ENGINE_STORE_BACKEND` 选择，显式 Neo4j 连接失败即启动失败。
   驱动走 `requirements-neo4j.txt`（Dockerfile 单独一层，勿并进 `requirements.txt`：会失效数 GB 依赖层）。
 - `graph_engine/adapters/` — semantica 集成（守卫式导入）。
 - `graph_engine/domain/ontology.py` + `graph_engine/adapters/ontology.py` — **本体面**（O-21 ~ O-24，

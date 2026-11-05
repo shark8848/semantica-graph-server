@@ -128,6 +128,42 @@ def test_merge_and_deprecate(svc):
     )
     deprecated = svc.deprecate_doc(gid, doc_id="doc3")
     assert deprecated["deprecated"] == 1
+
+
+def test_deprecate_doc_prunes_shared_evidence_and_relations(svc):
+    """共享实体按文档剔除证据；最后一个来源文档废弃后实体与关系才消失。"""
+    gid = _create(svc, kb_id="kb_shared_evidence")["graphId"]
+    alice = entity_id(gid, "person", "alice")
+    acme = entity_id(gid, "org", "acme")
+    for doc_id in ("doc1", "doc2"):
+        svc.build_from_records(
+            gid,
+            entities=[
+                {"name": "Alice", "type": "person", "docId": doc_id},
+                {"name": "Acme", "type": "org", "docId": doc_id},
+            ],
+            relations=[
+                {
+                    "type": "works_at",
+                    "source": alice,
+                    "target": acme,
+                    "docId": doc_id,
+                }
+            ],
+            doc_id=doc_id,
+        )
+
+    assert svc.deprecate_doc(gid, doc_id="doc1")["deprecated"] == 0
+    nodes = svc.list_nodes(gid)["items"]
+    assert len(nodes) == 2
+    assert {item["evidence"][0]["docId"] for item in nodes} == {"doc2"}
+    edges = svc.list_edges(gid)["items"]
+    assert len(edges) == 1
+    assert {item["evidence"][0]["docId"] for item in edges} == {"doc2"}
+
+    assert svc.deprecate_doc(gid, doc_id="doc2")["deprecated"] == 3
+    assert svc.list_nodes(gid)["total"] == 0
+    assert svc.list_edges(gid)["total"] == 0
     assert svc.list_nodes(gid, name="Carol")["total"] == 0
 
 
@@ -155,6 +191,30 @@ def test_build_from_text(svc):
     assert "Alice" in names and "Acme" in names
 
 
+def test_build_from_text_deprecates_previous_doc_assets(svc):
+    """同文档重跑：旧实体和旧关系都要被废弃，不能只 upsert 新记录。"""
+    gid = svc.create_graph(
+        name="文档重跑",
+        kb_id="kb_rebuild",
+        schema={
+            "entityTypes": [{"type": "concept"}],
+            "relationTypes": [{"type": "related_to"}],
+        },
+    )["graphId"]
+    first = svc.build_from_text(
+        gid, text="「Alice」与「Bob」共同出现。", doc_id="doc1", title="文档"
+    )
+    assert first["entityCount"] == 3
+    assert first["relationCount"] == 1
+
+    second = svc.build_from_text(gid, text="「Carol」是唯一实体。", doc_id="doc1", title="文档")
+    assert second["entityCount"] == 2
+    assert second["relationCount"] == 0
+    assert second["deprecated"] == 3  # Alice、Bob 两条实体 + 旧关系
+    assert {item["name"] for item in svc.list_nodes(gid)["items"]} == {"文档", "Carol"}
+    assert svc.stat(gid)["edgeCount"] == 0
+
+
 def test_build_from_text_accepts_file_id(svc, monkeypatch):
     gid = _create(svc)["graphId"]
     monkeypatch.setattr(
@@ -163,7 +223,6 @@ def test_build_from_text_accepts_file_id(svc, monkeypatch):
     )
     result = svc.build_from_text(gid, file_id="file-1", doc_id="doc-file")
     assert result["entityCount"] >= 3
-    assert result["relationCount"] >= 1
 
 
 def test_build_from_text_requires_exactly_one_source(svc):
@@ -174,20 +233,18 @@ def test_build_from_text_requires_exactly_one_source(svc):
         svc.build_from_text(gid, text="正文", file_id="file-1")
 
 
-def test_build_from_text_clamps_types_to_declared_schema(svc):
-    """graphSchema 声明后：规则候选全部按首个声明类型落地，绝不带出声明集合。
-
-    回归背景：图谱创建时 schema 为空（早于本体绑定）→ 引擎贴 `concept` 兜底 →
-    core 回写面按声明校验直接 250003，整个构建失败。
-    """
+def test_build_from_text_uses_declared_types_without_first_type_fallback(svc):
+    """多类型 graphSchema：名称精确命中的候选保留，未分类候选丢弃。"""
     gid = svc.create_graph(name="按 schema", kb_id="kb_schema_1", schema={
         "entityTypes": [{"type": "呼叫中心"}, {"type": "号码"}],
         "relationTypes": [{"type": "has_queue"}],
     })["graphId"]
-    result = svc.build_from_text(gid, text="介绍「Alice」与「Acme」。", title="文档标题")
+    result = svc.build_from_text(gid, text="「呼叫中心」提供「号码」。", title="文档标题")
     types = {item["type"] for item in svc.list_nodes(gid, page_size=200)["items"]}
-    assert types == {"呼叫中心"}
-    assert result["entityCount"] >= 3
+    names = {item["name"] for item in svc.list_nodes(gid, page_size=200)["items"]}
+    assert types == {"呼叫中心", "号码"}
+    assert names == {"呼叫中心", "号码"}
+    assert result["entityCount"] == 2
 
 
 def test_build_from_text_uses_payload_schema_over_graph_snapshot(svc):
@@ -483,3 +540,33 @@ def test_celery_dispatch_build_text_carries_file_id(monkeypatch):
     assert captured["kwargs"]["doc_id"] == "d1"
     assert captured["kwargs"]["kb_id"] == "kb-1"
     assert captured["kwargs"]["model_id"] == "task-model"
+
+
+def test_run_job_preserves_build_text_payload_options(svc, monkeypatch):
+    """HTTP 手动执行已登记作业时，模型、LLM 开关和约束不能丢。"""
+    gid = _create(svc)["graphId"]
+    job = svc.submit_job(
+        "build_text",
+        gid,
+        {
+            "text": "正文",
+            "docId": "doc-1",
+            "title": "标题",
+            "llm": True,
+            "constraints": {"typeWhitelist": ["person"]},
+            "graphSchema": SCHEMA,
+            "modelId": "task-model",
+        },
+    )
+    captured: dict = {}
+
+    def fake_build(graph_id_value, **kwargs):
+        captured.update(kwargs)
+        return {"entities": [], "relations": []}
+
+    monkeypatch.setattr(svc, "build_from_text", fake_build)
+    svc.run_job(job["jobId"])
+    assert captured["model_id"] == "task-model"
+    assert captured["llm"] is True
+    assert captured["constraints"] == {"typeWhitelist": ["person"]}
+    assert captured["schema"] == SCHEMA
