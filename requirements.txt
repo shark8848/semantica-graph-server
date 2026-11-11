@@ -22,6 +22,6 @@ celery[redis]>=5.3
 typer>=0.12
 # 跨层共享模型/协议 SDK（跨仓归位契约）：图谱资产对象（G8）、traceId 纯函数（G2）、
 # 引擎作业视图与状态映射（G3）。引擎 domain/application/interfaces 直接 import ikc_sdk，
-# 镜像构建必须安装（0.43.0 含 Graph 任务公共 kb_id 与 G-06 modelId 共享契约）。
-ikc-sdk-lib==0.43.0
+# 镜像构建必须安装（0.45.0 含 Graph 任务公共 kb_id、G-06 modelId 与 RAG 22 任务共享契约）。
+ikc-sdk-lib==0.45.0
 pyuploadx==0.10.1
