@@ -267,7 +267,8 @@ class SqliteGraphStore:
                 " properties_json, aliases_json, evidence_json, confidence, status, created_at, updated_at)"
                 " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)"
                 " ON CONFLICT(entity_id) DO UPDATE SET"
-                " name=excluded.name, properties_json=excluded.properties_json,"
+                " doc_id=excluded.doc_id, entity_type=excluded.entity_type, name=excluded.name,"
+                " normalized_name=excluded.normalized_name, properties_json=excluded.properties_json,"
                 " aliases_json=excluded.aliases_json, evidence_json=excluded.evidence_json,"
                 " confidence=excluded.confidence, status=excluded.status, updated_at=excluded.updated_at",
                 (

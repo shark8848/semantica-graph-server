@@ -110,7 +110,13 @@ def initial_entity_type(name: str, schema: dict[str, Any] | None) -> str:
     return matches[0] if len(matches) == 1 else ""
 
 
-def _entity_prompt(text: str, candidates: list[dict[str, Any]], specs: list[dict[str, Any]]) -> str:
+def _entity_prompt(
+    text: str,
+    candidates: list[dict[str, Any]],
+    specs: list[dict[str, Any]],
+    *,
+    open_schema: bool = False,
+) -> str:
     """构造可回证的实体抽取提示词；文本/结构均以 JSON 数据段注入。"""
     schema_payload = {
         "entityTypes": [
@@ -127,6 +133,27 @@ def _entity_prompt(text: str, candidates: list[dict[str, Any]], specs: list[dict
         "text": text,
         "candidateTerms": [str(item.get("name") or "") for item in candidates if item.get("name")],
     }
+    if open_schema:
+        payload["openSchema"] = True
+        return (
+            "You are an open-schema entity extractor for a knowledge graph.\n"
+            "Use the document text. Extract concrete entities explicitly supported by the text and infer a "
+            "short, specific type for each entity.\n"
+            "Rules:\n"
+            "1. `type` MUST be a short noun phrase grounded in the text; use `concept` only when no better "
+            "type is clear.\n"
+            "2. Every entity MUST include `evidence` copied verbatim from the text, and that evidence MUST "
+            "contain the entity name.\n"
+            "3. Exclude document headings, chapter/article numbers, table headers, units, sentence fragments, "
+            "and generic structural labels.\n"
+            "4. Candidate terms are hints only; omit non-instances and extract additional concrete entities "
+            "named in the text.\n"
+            "5. Return JSON only, with no prose or markdown: "
+            '{"entities":[{"name":"...","type":"...","aliases":["..."],'
+            '"evidence":"...","confidence":0.0}]}\n'
+            "INPUT JSON:\n"
+            + json.dumps(payload, ensure_ascii=False)
+        )
     return (
         "You are an ontology-guided entity extractor for a knowledge graph.\n"
         "Use the supplied graphSchema and document text. Extract only concrete entities that are "
@@ -159,6 +186,41 @@ _STRUCTURAL_LABELS = {
 def _is_structural_name(name: str) -> bool:
     text = str(name or "").strip()
     return text in _STRUCTURAL_LABELS or bool(_STRUCTURAL_NAME.match(text))
+
+
+def _span_key(value: Any) -> str:
+    return re.sub(r"\s+", " ", str(value or "")).strip().casefold()
+
+
+def _evidence_snippets(entity: dict[str, Any]) -> list[str]:
+    raw = entity.get("evidence")
+    if isinstance(raw, str):
+        return [raw] if raw.strip() else []
+    if not isinstance(raw, list):
+        return []
+    snippets: list[str] = []
+    for item in raw:
+        if isinstance(item, str) and item.strip():
+            snippets.append(item)
+        elif isinstance(item, dict):
+            snippet = str(item.get("snippet") or item.get("quote") or item.get("text") or "").strip()
+            if snippet:
+                snippets.append(snippet)
+    return snippets
+
+
+def _textual_entity_evidence(
+    entity: dict[str, Any], text: str, name: str, aliases: list[str]
+) -> str:
+    """开放 schema 的实体证据：片段必须在原文中，且包含实体名或别名。"""
+    text_key = _span_key(text)
+    name_keys = {_span_key(name), *(_span_key(alias) for alias in aliases)}
+    name_keys.discard("")
+    for snippet in _evidence_snippets(entity):
+        snippet_key = _span_key(snippet)
+        if snippet_key and snippet_key in text_key and any(key in snippet_key for key in name_keys):
+            return snippet.strip()
+    return ""
 
 
 def _parse_entities_response(response: str) -> list[dict[str, Any]] | None:
@@ -203,7 +265,7 @@ def enhance_text_entities(
     allowed_types: Sequence[str] = (),
     schema: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """按 graphSchema 抽取实体；未返回或类型越界的候选不落库。"""
+    """按 graphSchema 抽取实体；无声明类型时开放抽取并要求原文证据。"""
     prov = str(provider or os.environ.get("GRAPH_ENGINE_LLM_PROVIDER", "") or "").strip()
     if not prov:
         return list(candidates), {
@@ -218,22 +280,14 @@ def enhance_text_entities(
 
     specs = _entity_type_specs(schema, allowed_types)
     allowed = {spec["type"] for spec in specs}
+    open_schema = not allowed
     located = sum(
         1
         for item in candidates
         if str(item.get("name") or "").strip()
         and str(item.get("name") or "").strip() in (text or "")
     )
-    if not allowed:
-        return list(candidates), {
-            "enabled": True,
-            "provider": prov,
-            "model": model_name or "",
-            "reason": "graphSchema 未声明实体类型，跳过 LLM 抽取",
-            "located": located,
-            "enhanced": 0,
-        }
-    if located == 0:
+    if located == 0 and not open_schema:
         return list(candidates), {
             "enabled": True,
             "provider": prov,
@@ -258,7 +312,7 @@ def enhance_text_entities(
             "enhanced": 0,
         }
 
-    prompt = _entity_prompt(str(text or ""), candidates, specs)
+    prompt = _entity_prompt(str(text or ""), candidates, specs, open_schema=open_schema)
     try:
         response = extraction.provider.generate(prompt, temperature=0)
     except Exception as exc:  # noqa: BLE001 - LLM 失败不阻断建图
@@ -286,28 +340,46 @@ def enhance_text_entities(
     default_doc_id = next((str(item.get("docId") or "") for item in candidates if item.get("docId")), "")
     output: list[dict[str, Any]] = []
     seen: set[str] = set()
+    evidence_dropped = 0
     for entity in parsed:
         if entity.get("drop") is True or entity.get("keep") is False:
             continue
         name = str(entity.get("name") or entity.get("text") or "").strip()
         label = str(entity.get("type") or entity.get("label") or "").strip()
+        aliases = [str(item).strip() for item in entity.get("aliases") or [] if str(item).strip()]
         name_key = normalize_name(name)
+        evidence = ""
+        if open_schema:
+            label = label or "concept"
+            evidence = _textual_entity_evidence(entity, str(text or ""), name, aliases)
+            if not evidence:
+                evidence_dropped += 1
+                continue
         if (
             not name
             or _is_structural_name(name)
             or name not in str(text or "")
-            or label not in allowed
+            or (not open_schema and label not in allowed)
             or name_key in seen
         ):
             continue
         base = by_name.get(name_key, {})
+        doc_id = str(base.get("docId") or default_doc_id)
+        merged_aliases = [str(item).strip() for item in base.get("aliases") or [] if str(item).strip()]
+        for alias in aliases:
+            if normalize_name(alias) != name_key and alias not in merged_aliases:
+                merged_aliases.append(alias)
         merged: dict[str, Any] = {
             **base,
             "name": str(base.get("name") or name),
             "type": label,
-            "docId": str(base.get("docId") or default_doc_id),
+            "docId": doc_id,
             "confidence": _confidence(entity, float(base.get("confidence") or 1.0)),
         }
+        if merged_aliases:
+            merged["aliases"] = merged_aliases
+        if evidence:
+            merged["evidence"] = [{"docId": doc_id, "snippet": evidence[:200]}]
         seen.add(name_key)
         output.append(merged)
 
@@ -315,8 +387,10 @@ def enhance_text_entities(
         "enabled": True,
         "provider": prov,
         "model": model_name or "",
+        "openSchema": open_schema,
         "located": located,
         "enhanced": len(output),
+        "evidenceDropped": evidence_dropped,
         "dropped": max(0, len(candidates) - len(output)),
         "total": len(output),
     }

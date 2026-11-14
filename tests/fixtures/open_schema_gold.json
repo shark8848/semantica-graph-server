@@ -1,0 +1,11 @@
+{
+  "entities": [
+    {"name": "Alice", "aliases": ["A. Lee"], "type": "person"},
+    {"name": "Acme", "type": "org"},
+    {"name": "Bob", "type": "person"}
+  ],
+  "relations": [
+    {"source": "A. Lee", "target": "Acme", "type": "works_at"},
+    {"source": "Bob", "target": "Acme", "type": "works_at"}
+  ]
+}

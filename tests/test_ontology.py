@@ -181,6 +181,93 @@ def test_candidates_truncated(svc):
     gid = _build(svc)
     result = svc.generate_ontology_candidates(gid, max_classes=1)
     assert len(result["classes"]) == 1 and result["truncated"] is True
+    assert "candidate_truncated" in {item["code"] for item in result["softSchema"]["blockers"]}
+
+
+def test_candidates_include_review_only_soft_schema(svc):
+    graph = svc.create_graph(name="开放图谱", kb_id="kb_soft_schema")
+    gid = graph["graphId"]
+    svc.build_from_records(
+        gid,
+        entities=[
+            {"entityId": "e_zs", "name": "张三", "type": "person"},
+            {"entityId": "e_ls", "name": "李四", "type": "person"},
+            {"entityId": "e_zz", "name": "组织部", "type": "org"},
+            {"entityId": "e_cw", "name": "财务部", "type": "org"},
+        ],
+        relations=[
+            {"sourceEntityId": "e_zs", "targetEntityId": "e_zz", "type": "works_at"},
+            {"sourceEntityId": "e_ls", "targetEntityId": "e_cw", "type": "works_at"},
+        ],
+    )
+
+    result = svc.generate_ontology_candidates(gid, max_classes=10)
+    soft = result["softSchema"]
+    assert soft["kind"] == "soft_schema"
+    assert soft["status"] == "candidate"
+    assert soft["requiresReview"] is True
+    assert soft["publishable"] is True
+    assert soft["blockers"] == []
+    assert {item["type"] for item in soft["graphSchema"]["entityTypes"]} == {"person", "org"}
+    relation = {item["type"]: item for item in soft["graphSchema"]["relationTypes"]}["works_at"]
+    assert relation["sourceTypes"] == ["person"] and relation["targetTypes"] == ["org"]
+
+    # 候选只读：不得自动写回图谱的 graphSchema。
+    assert svc.get_graph(gid)["graphSchema"] == {}
+    assert result["classes"]
+
+
+def test_soft_schema_blocks_thin_candidates_and_unresolved_endpoints(svc):
+    graph = svc.create_graph(name="低支持图谱", kb_id="kb_soft_schema_thin")
+    gid = graph["graphId"]
+    svc.build_from_records(
+        gid,
+        entities=[
+            {"entityId": "e_zs", "name": "张三", "type": "person"},
+            {"entityId": "e_zz", "name": "组织部", "type": "org"},
+        ],
+        relations=[
+            {"sourceEntityId": "e_zs", "targetEntityId": "e_zz", "type": "works_at"},
+            {"sourceEntityId": "e_zs", "targetEntityId": "e_missing", "type": "related_to"},
+        ],
+    )
+
+    soft = svc.generate_ontology_candidates(gid, max_classes=10)["softSchema"]
+    codes = {item["code"] for item in soft["blockers"]}
+    assert soft["publishable"] is False
+    assert {"low_support_entity_type", "low_support_relation", "relation_endpoint_unresolved"} <= codes
+    unresolved = next(item for item in soft["blockers"] if item["code"] == "relation_endpoint_unresolved")
+    assert unresolved["names"] == ["related_to"]
+
+
+def test_soft_schema_warns_when_weak_edges_dominate(svc):
+    graph = svc.create_graph(name="弱边图谱", kb_id="kb_soft_schema_weak")
+    gid = graph["graphId"]
+    svc.build_from_records(
+        gid,
+        entities=[
+            {"entityId": "e_a", "name": "甲", "type": "person"},
+            {"entityId": "e_b", "name": "乙", "type": "person"},
+        ],
+        relations=[
+            {
+                "sourceEntityId": "e_a",
+                "targetEntityId": "e_b",
+                "type": "related_to",
+                "properties": {"weak": True},
+            },
+            {
+                "sourceEntityId": "e_b",
+                "targetEntityId": "e_a",
+                "type": "related_to",
+                "properties": {"weak": True},
+            },
+        ],
+    )
+
+    soft = svc.generate_ontology_candidates(gid, max_classes=10)["softSchema"]
+    assert soft["stats"]["weakRelationCount"] == 2
+    assert "weak_relation_heavy" in {item["code"] for item in soft["warnings"]}
 
 
 def test_coverage_view(svc):

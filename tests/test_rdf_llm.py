@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -214,6 +215,55 @@ class _FakeLLMExtraction:
         self.provider = _FakeProvider()
 
 
+class _OpenSchemaProvider:
+    """开放 schema：实体回证 + 原文谓词关系。"""
+
+    def __init__(self) -> None:
+        self.prompts: list[str] = []
+
+    def is_available(self) -> bool:
+        return True
+
+    def generate(self, prompt: str, **kwargs) -> str:
+        self.prompts.append(prompt)
+        if "entity extractor" in prompt:
+            return json.dumps(
+                {
+                    "entities": [
+                        {
+                            "name": "张三",
+                            "type": "人员",
+                            "aliases": ["小张"],
+                            "evidence": "张三负责星火项目",
+                            "confidence": 0.95,
+                        },
+                        {
+                            "name": "星火项目",
+                            "type": "项目",
+                            "evidence": "张三负责星火项目",
+                            "confidence": 0.96,
+                        },
+                    ]
+                },
+                ensure_ascii=False,
+            )
+        return json.dumps(
+            {
+                "relations": [
+                    {
+                        "source": "张三",
+                        "target": "星火项目",
+                        "type": "负责",
+                        "predicate": "负责",
+                        "evidence": "张三负责星火项目",
+                        "confidence": 0.9,
+                    }
+                ]
+            },
+            ensure_ascii=False,
+        )
+
+
 def test_llm_gated_off_by_default(svc, monkeypatch):
     monkeypatch.delenv("GRAPH_ENGINE_LLM_ENHANCE", raising=False)
     monkeypatch.delenv("GRAPH_ENGINE_LLM_PROVIDER", raising=False)
@@ -248,6 +298,80 @@ def test_llm_enhance_merges_entities(svc, monkeypatch):
     assert by_name["Acme"].entity_type == "org"
     assert by_name["Acme"].confidence == pytest.approx(0.99)
     assert "Alice 入职记录" not in by_name
+
+
+def test_open_schema_llm_lands_typed_entities_and_predicate_relation(svc, monkeypatch):
+    provider = _OpenSchemaProvider()
+    monkeypatch.setattr(llm_adapter, "_extractor", lambda **kwargs: SimpleNamespace(provider=provider))
+    monkeypatch.setenv("GRAPH_ENGINE_LLM_PROVIDER", "openai")
+    gid = svc.create_graph(name="开放抽取图", kb_id="kb_open", schema={})["graphId"]
+
+    result = svc.build_from_text(
+        gid,
+        text="张三负责星火项目。",
+        doc_id="doc-open",
+        title="项目说明",
+        llm=True,
+    )
+
+    assert result["llm"]["enabled"] is True
+    assert result["llm"]["openSchema"] is True
+    assert any('"openSchema": true' in prompt for prompt in provider.prompts)
+
+    by_name = {item.name: item for item in svc.store.list_entities(gid)}
+    assert set(by_name) == {"张三", "星火项目"}
+    assert by_name["张三"].entity_type == "人员"
+    assert by_name["张三"].aliases == ["小张"]
+    assert by_name["张三"].evidence[0]["snippet"] == "张三负责星火项目"
+    assert by_name["星火项目"].entity_type == "项目"
+
+    edge = next(iter(svc.list_edges(gid)["items"]))
+    assert edge["type"] == "负责"
+    assert edge["properties"]["weak"] is False
+    assert edge["properties"]["predicate"] == "负责"
+    assert edge["evidence"][0]["snippet"] == "张三负责星火项目"
+    assert edge["confidence"] == pytest.approx(0.855)
+
+
+def test_open_schema_llm_drops_entity_without_name_in_evidence(monkeypatch):
+    class _Provider:
+        def is_available(self) -> bool:
+            return True
+
+        def generate(self, prompt: str, **kwargs) -> str:
+            return json.dumps(
+                {
+                    "entities": [
+                        {
+                            "name": "张三",
+                            "type": "人员",
+                            "evidence": "负责星火项目",
+                            "confidence": 0.95,
+                        },
+                        {
+                            "name": "星火项目",
+                            "type": "项目",
+                            "evidence": "张三负责星火项目",
+                            "confidence": 0.96,
+                        },
+                    ]
+                },
+                ensure_ascii=False,
+            )
+
+    monkeypatch.setattr(
+        llm_adapter,
+        "_extractor",
+        lambda **kwargs: SimpleNamespace(provider=_Provider()),
+    )
+    candidates = [{"name": "张三", "type": "concept", "docId": "d1"}]
+    enhanced, meta = llm_adapter.enhance_text_entities(
+        "张三负责星火项目。", candidates, schema={}, provider="openai"
+    )
+
+    assert [item["name"] for item in enhanced] == ["星火项目"]
+    assert meta["openSchema"] is True
+    assert meta["evidenceDropped"] == 1
 
 
 def test_task_model_id_precedes_engine_default(svc, monkeypatch):

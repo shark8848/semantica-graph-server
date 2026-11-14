@@ -25,6 +25,8 @@ from ..config import Settings
 from ..adapters.retrieval import RetrievalAdapter
 from ..adapters.retrieval_builtin import BuiltinLexicalBackend
 from ..domain.constraints import ExtractionConstraints
+from ..domain.entity_resolution import resolve_entity_candidates, reuse_existing_identities
+from ..domain.graph_quality import audit_cross_document_consistency, evaluate_gold_set
 from ..domain.ids import entity_id, graph_id, normalize_name, relation_id
 from ..domain.models import EntityRecord, GraphMeta, RelationRecord
 from ..adapters.ontology import ONTOLOGY_EXPORT_FORMATS
@@ -86,6 +88,25 @@ def _with_doc_id(record: Any, doc_id: str) -> Any:
     if doc_id and not any(str(item.get("docId") or "") == doc_id for item in evidence):
         evidence.append({"docId": doc_id})
     return replace(record, doc_id=doc_id, evidence=evidence)
+
+
+def _remap_relation_endpoints(
+    item: dict[str, Any], id_map: dict[str, str]
+) -> dict[str, Any]:
+    """实体身份复用后，把关系端点从派生 ID 重映射到既有 ID。"""
+    if not id_map or not isinstance(item, dict):
+        return item
+    source = str(item.get("sourceEntityId") or "")
+    target = str(item.get("targetEntityId") or "")
+    mapped_source = id_map.get(source, source)
+    mapped_target = id_map.get(target, target)
+    if mapped_source == source and mapped_target == target:
+        return item
+    remapped = dict(item)
+    remapped["sourceEntityId"] = mapped_source
+    remapped["targetEntityId"] = mapped_target
+    remapped.pop("relationId", None)
+    return remapped
 
 
 # 分页口径（G-02/G-03，与 W-01 一致）：page≥1、pageSize 1~200、缺省 20
@@ -297,6 +318,14 @@ class GraphEngineService:
             )
         else:
             constraint_stats = None
+        entities = list(entities or [])
+        relations = list(relations or [])
+        existing_entities = [record.to_dict() for record in self.store.list_entities(graph_id_value)]
+        entities, identity_map, resolution_stats = reuse_existing_identities(
+            entities, existing_entities, graph_id_value=graph_id_value
+        )
+        if identity_map:
+            relations = [_remap_relation_endpoints(item, identity_map) for item in relations]
         entity_records: list[EntityRecord] = []
         for item in entities or []:
             record = EntityRecord.from_dict(item, graph_id=graph_id_value)
@@ -344,6 +373,8 @@ class GraphEngineService:
             "entities": [record.to_dict() for record in saved_entities],
             "relations": [record.to_dict() for record in saved_relations],
         }
+        if resolution_stats["reused"]:
+            result["resolution"] = dict(resolution_stats)
         # §9.4 本体感知抽取：端点 / 必填 / 基数越界**只计数不阻断**（D4 / D5）
         result["schemaCheck"] = ontology_domain.schema_check(schema, saved_entities, saved_relations)
         # 引擎 → core 数据面回写（合并/计数/build_log/废弃/审计在 core 落地）：
@@ -473,6 +504,7 @@ class GraphEngineService:
         entities, clamped_types, dropped_types = _filter_entity_types(
             entities, entity_types, fallback_type
         )
+        entities, resolution_stats = resolve_entity_candidates(entities)
 
         # 关系抽取（规则共现，llm 开启时叠加 semantica 增强）：端点为实体稳定 ID，
         # 类型受 graphSchema + 人工确认样例约束，证据带 docId + 片段
@@ -508,6 +540,8 @@ class GraphEngineService:
             result.setdefault("types", {})["dropped"] = dropped_types
         if llm_meta:
             result["llm"] = llm_meta
+        if resolution_stats["merged"] or resolution_stats["typeConflicts"]:
+            result.setdefault("resolution", {}).update(resolution_stats)
         if constraint_stats is not None:
             result.setdefault("constraints", {})["candidates"] = constraint_stats
         return result
@@ -622,6 +656,28 @@ class GraphEngineService:
                 (node_count * entity_coverage + edge_count * relation_coverage) / total_records, 4
             )
         return {"entity": entity_coverage, "relation": relation_coverage, "overall": overall}
+
+    def evaluate_graph_quality(
+        self,
+        graph_id_value: str,
+        *,
+        gold: dict[str, Any] | None = None,
+        max_items: int = 20,
+    ) -> dict[str, Any]:
+        """P3：跨文档一致性审计；传入 gold set 时追加实体/关系 P/R/F1（只读）。"""
+        meta = self._require_graph(graph_id_value)
+        entities = self.store.list_entities(graph_id_value)
+        relations = self.store.list_relations(graph_id_value)
+        report: dict[str, Any] = {
+            "graphId": graph_id_value,
+            "kbId": meta.kb_id,
+            "consistency": audit_cross_document_consistency(
+                entities, relations, max_issues=max_items
+            ),
+        }
+        if gold is not None:
+            report["gold"] = evaluate_gold_set(entities, relations, gold, max_items=max_items)
+        return report
 
     def list_nodes(
         self,
@@ -922,7 +978,7 @@ class GraphEngineService:
         meta = self._require_graph(graph_id_value)
         entities = self.store.list_entities(graph_id_value)
         relations = self.store.list_relations(graph_id_value)
-        candidates = ontology_domain.generate_candidates(
+        candidates = ontology_domain.suggest_soft_schema(
             entities, relations, max_classes=max_classes
         )
         payload = OntologyCandidateResult.model_validate(
@@ -935,6 +991,7 @@ class GraphEngineService:
                 "truncated": candidates["truncated"],
             }
         ).model_dump(exclude_unset=True)
+        payload["softSchema"] = candidates["softSchema"]
         inferred = ontology_adapter.infer_classes(entities, relations)
         if inferred:
             # semantica 类推断只作**增强参考**（extra 键），不覆盖确定性聚合候选

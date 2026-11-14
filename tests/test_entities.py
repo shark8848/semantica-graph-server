@@ -104,6 +104,7 @@ def test_build_from_text_lands_entities_and_edges_without_quotes(svc):
     assert all(item["evidence"] for item in edges)
     assert all(item["type"] == "related_to" for item in edges)
     assert all(item["properties"]["methods"] == ["rule_cooccurrence"] for item in edges)
+    assert all(item["properties"]["weak"] is True for item in edges)
 
 
 def test_build_from_text_keeps_quote_only_behavior(svc):

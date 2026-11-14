@@ -55,8 +55,12 @@ def test_rule_relations_use_stable_ids_and_evidence(svc):
     assert edge["targetEntityId"] == entity_id(gid, "concept", normalize_name("知识库"))
     assert edge["type"] == "related_to"
     assert edge["docId"] == "doc1"
-    assert edge["confidence"] == pytest.approx(1.0)
-    assert edge["properties"] == {"cooccurrence": 1, "methods": ["rule_cooccurrence"]}
+    assert edge["confidence"] == pytest.approx(0.45)
+    assert edge["properties"] == {
+        "cooccurrence": 1,
+        "methods": ["rule_cooccurrence"],
+        "weak": True,
+    }
     assert edge["evidence"][0]["docId"] == "doc1"
     assert "知识库" in edge["evidence"][0]["snippet"]
     assert edge["relationId"] == relation_id(
@@ -249,6 +253,135 @@ def test_schema_paragraph_fallback_when_llm_returns_empty(monkeypatch):
     assert len(result) == 1
     assert result[0]["type"] == "containProduct"
     assert result[0]["properties"]["methods"] == ["schema_paragraph"]
+
+
+def test_open_schema_llm_relation_uses_predicate_and_requires_textual_evidence(monkeypatch):
+    from types import SimpleNamespace
+
+    from graph_engine.adapters import llm as llm_adapter
+
+    class _Provider:
+        def is_available(self) -> bool:
+            return True
+
+        def generate(self, prompt: str, **kwargs) -> str:
+            return (
+                '{"relations":[{"source":"张三","target":"星火项目","type":"负责",'
+                '"predicate":"负责","evidence":"张三负责星火项目","confidence":0.9}]}'
+            )
+
+    monkeypatch.setattr(
+        llm_adapter,
+        "_extractor",
+        lambda **kwargs: SimpleNamespace(provider=_Provider()),
+    )
+    monkeypatch.setattr(relations_adapter, "_semantica_pairs", lambda *args, **kwargs: {})
+
+    result = relations_adapter.extract_text_relations(
+        "张三负责星火项目。",
+        [
+            {"name": "张三", "type": "人员", "docId": "doc1"},
+            {"name": "星火项目", "type": "项目", "docId": "doc1"},
+        ],
+        schema={},
+        graph_id_value="graph_open",
+        doc_id="doc1",
+        llm=True,
+        provider="openai",
+    )
+
+    assert len(result) == 1
+    assert result[0]["type"] == "负责"
+    assert result[0]["properties"]["predicate"] == "负责"
+    assert result[0]["properties"]["weak"] is False
+    assert result[0]["evidence"][0]["snippet"] == "张三负责星火项目"
+    assert result[0]["confidence"] == pytest.approx(0.855)
+
+
+def test_open_schema_llm_relation_drops_evidence_missing_an_endpoint(monkeypatch):
+    from types import SimpleNamespace
+
+    from graph_engine.adapters import llm as llm_adapter
+
+    class _Provider:
+        def is_available(self) -> bool:
+            return True
+
+        def generate(self, prompt: str, **kwargs) -> str:
+            return (
+                '{"relations":[{"source":"张三","target":"星火项目","type":"负责",'
+                '"evidence":"张三负责项目","confidence":0.9}]}'
+            )
+
+    monkeypatch.setattr(
+        llm_adapter,
+        "_extractor",
+        lambda **kwargs: SimpleNamespace(provider=_Provider()),
+    )
+    monkeypatch.setattr(relations_adapter, "_semantica_pairs", lambda *args, **kwargs: {})
+
+    result = relations_adapter.extract_text_relations(
+        "张三负责星火项目。",
+        [
+            {"name": "张三", "type": "人员", "docId": "doc1"},
+            {"name": "星火项目", "type": "项目", "docId": "doc1"},
+        ],
+        schema={},
+        graph_id_value="graph_open_bad_evidence",
+        doc_id="doc1",
+        llm=True,
+        provider="openai",
+    )
+
+    assert len(result) == 1
+    assert result[0]["type"] == "related_to"
+    assert result[0]["properties"]["weak"] is True
+
+
+def test_strict_schema_llm_relation_clears_weak_edge(monkeypatch):
+    from types import SimpleNamespace
+
+    from graph_engine.adapters import llm as llm_adapter
+
+    class _Provider:
+        def is_available(self) -> bool:
+            return True
+
+        def generate(self, prompt: str, **kwargs) -> str:
+            return (
+                '{"relations":[{"source":"张三","target":"星火项目",'
+                '"type":"works_at","confidence":0.9}]}'
+            )
+
+    monkeypatch.setattr(
+        llm_adapter,
+        "_extractor",
+        lambda **kwargs: SimpleNamespace(provider=_Provider()),
+    )
+    monkeypatch.setattr(relations_adapter, "_semantica_pairs", lambda *args, **kwargs: {})
+    schema = {
+        "entityTypes": [{"type": "person"}, {"type": "org"}],
+        "relationTypes": [
+            {"type": "works_at", "sourceTypes": ["person"], "targetTypes": ["org"]}
+        ],
+    }
+
+    result = relations_adapter.extract_text_relations(
+        "张三在星火项目工作。",
+        [
+            {"name": "张三", "type": "person", "docId": "doc1"},
+            {"name": "星火项目", "type": "org", "docId": "doc1"},
+        ],
+        schema=schema,
+        graph_id_value="graph_strict",
+        doc_id="doc1",
+        llm=True,
+        provider="openai",
+    )
+
+    assert len(result) == 1
+    assert result[0]["type"] == "works_at"
+    assert result[0]["properties"]["weak"] is False
 
 
 # ---------- ② build 响应回传已决策记录 ----------

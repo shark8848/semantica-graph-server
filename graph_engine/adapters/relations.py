@@ -41,6 +41,10 @@ _PARAGRAPH_SPLIT = re.compile(r"\n\s*\n+")
 _SNIPPET_LIMIT = 200
 #: 未声明 relationTypes 时的缺省关系类型（与 core/SDK 缺省口径一致）
 DEFAULT_RELATION_TYPE = "related_to"
+#: 共现弱边置信度折减：共现只表示「可能相关」，不等于文本明示的语义关系
+_WEAK_CONFIDENCE_FACTOR = 0.45
+#: 开放 schema 的 LLM 关系证据因子：关系由模型判定，保留少量不确定性
+_LLM_EVIDENCE_FACTOR = 0.95
 #: semantica 关系抽取方法（守卫式增强，默认关闭）
 _SEMANTICA_METHOD = "cooccurrence"
 
@@ -138,6 +142,35 @@ def _sentences(text: str) -> list[str]:
     return [part.strip() for part in _SENTENCE_SPLIT.split(text or "") if part.strip()]
 
 
+def _span_key(value: Any) -> str:
+    return re.sub(r"\s+", " ", str(value or "")).strip().casefold()
+
+
+def _open_relation_evidence(
+    item: dict[str, Any], text: str, source_names: list[str], target_names: list[str]
+) -> str:
+    """开放 schema 的关系证据：片段必须在原文中且同时包含两端名称。"""
+    raw = item.get("evidence")
+    snippets = [raw] if isinstance(raw, str) else raw if isinstance(raw, list) else []
+    text_key = _span_key(text)
+    source_keys = {_span_key(name) for name in source_names}
+    target_keys = {_span_key(name) for name in target_names}
+    source_keys.discard("")
+    target_keys.discard("")
+    for snippet in snippets:
+        if isinstance(snippet, dict):
+            snippet = snippet.get("snippet") or snippet.get("quote") or snippet.get("text")
+        snippet_key = _span_key(snippet)
+        if (
+            snippet_key
+            and snippet_key in text_key
+            and any(key in snippet_key for key in source_keys)
+            and any(key in snippet_key for key in target_keys)
+        ):
+            return str(snippet).strip()
+    return ""
+
+
 def _paragraphs(text: str) -> list[str]:
     return [part.strip() for part in _PARAGRAPH_SPLIT.split(text or "") if part.strip()]
 
@@ -193,6 +226,10 @@ def _schema_paragraph_pairs(
                     doc_id=doc_id,
                     snippet=paragraph,
                     method="schema_paragraph",
+                    weak=True,
+                )
+                record["confidence"] = round(
+                    float(record["confidence"]) * _WEAK_CONFIDENCE_FACTOR, 4
                 )
                 _merge(pairs, record, "schema_paragraph")
     return pairs
@@ -232,6 +269,11 @@ def _located_entities(
                 "id": key,
                 "name": name,
                 "type": str(item.get("type") or "concept"),
+                "aliases": [
+                    str(alias).strip()
+                    for alias in item.get("aliases") or []
+                    if str(alias).strip()
+                ],
                 "confidence": _confidence(item),
                 "probe": probe,
             }
@@ -247,15 +289,22 @@ def _pair(
     doc_id: str,
     snippet: str,
     method: str,
+    weak: bool | None = None,
+    predicate: str = "",
 ) -> dict[str, Any]:
     """已决策关系记录（`RelationRecord.from_dict` 可直接解析；relationId 由稳定键派生）。"""
+    properties: dict[str, Any] = {"cooccurrence": 1, "methods": [method]}
+    if weak is not None:
+        properties["weak"] = bool(weak)
+    if predicate:
+        properties["predicate"] = predicate
     return {
         "type": relation_type,
         "sourceEntityId": source["id"],
         "targetEntityId": target["id"],
         "docId": doc_id,
         "confidence": round(min(source["confidence"], target["confidence"]), 4),
-        "properties": {"cooccurrence": 1, "methods": [method]},
+        "properties": properties,
         "evidence": [{"docId": doc_id, "snippet": (snippet or "")[:_SNIPPET_LIMIT]}],
     }
 
@@ -273,6 +322,9 @@ def _merge(pairs: dict[tuple[str, str], dict[str, Any]], record: dict[str, Any],
         current["sourceEntityId"] = record["sourceEntityId"]
         current["targetEntityId"] = record["targetEntityId"]
         current["evidence"] = record["evidence"]
+        for key in ("weak", "predicate"):
+            if key in record["properties"]:
+                current["properties"][key] = record["properties"][key]
     current["confidence"] = round(max(float(current["confidence"]), float(record["confidence"])), 4)
     current["properties"]["cooccurrence"] += int(record["properties"]["cooccurrence"])
     if method not in current["properties"]["methods"]:
@@ -282,7 +334,7 @@ def _merge(pairs: dict[tuple[str, str], dict[str, Any]], record: dict[str, Any],
 def _relation_prompt(
     text: str, located: list[dict[str, Any]], schema: dict[str, Any] | None
 ) -> str:
-    """构造受 relationTypes 端点约束的关系抽取提示词。"""
+    """构造关系抽取提示词；声明了 relationTypes 时严格约束，否则开放谓词。"""
     relation_types: list[dict[str, Any]] = []
     for spec in _declared_relation_specs(schema):
         sources, targets = _relation_endpoints(spec)
@@ -300,6 +352,24 @@ def _relation_prompt(
         "entities": [{"name": item["name"], "type": item["type"]} for item in located],
         "text": text,
     }
+    if not relation_types:
+        payload["openSchema"] = True
+        return (
+            "You are an open-schema relation extractor for a knowledge graph.\n"
+            "Use only the supplied entities and document text. Return only relations explicitly supported "
+            "by the text.\n"
+            "Rules:\n"
+            "1. `source` and `target` MUST exactly equal names from the supplied entities.\n"
+            "2. Infer a short, explicit predicate from the text and put it in both `type` and `predicate`; "
+            "do not use generic `related_to` when the text states a concrete relation.\n"
+            "3. `evidence` MUST be copied verbatim from the text and contain both endpoint names.\n"
+            "4. Omit any relation that is only implied, crosses sentences, or lacks textual evidence.\n"
+            "5. Return JSON only, with no prose or markdown: "
+            '{"relations":[{"source":"...","target":"...","type":"...","predicate":"...",'
+            '"evidence":"...","confidence":0.0}]}\n'
+            "INPUT JSON:\n"
+            + json.dumps(payload, ensure_ascii=False)
+        )
     return (
         "You are an ontology-guided relation extractor for a knowledge graph.\n"
         "Use only the supplied entities and graphSchema.relationTypes. Return only relations that are "
@@ -366,11 +436,18 @@ def _strict_relation_choice(
     return None
 
 
-def _evidence_snippet(text: str, source: str, target: str) -> str:
-    source_key, target_key = source.lower(), target.lower()
+def _evidence_snippet(
+    text: str,
+    source: str,
+    target: str,
+    source_aliases: list[str] | None = None,
+    target_aliases: list[str] | None = None,
+) -> str:
+    source_keys = {value.casefold() for value in (source, *(source_aliases or [])) if value}
+    target_keys = {value.casefold() for value in (target, *(target_aliases or [])) if value}
     for sentence in _sentences(text):
         lowered = sentence.lower()
-        if source_key in lowered or target_key in lowered:
+        if any(key in lowered for key in source_keys | target_keys):
             return sentence
     return text
 
@@ -385,7 +462,7 @@ def _llm_pairs(
     provider: str = "",
     api_key: str = "",
 ) -> dict[tuple[str, str], dict[str, Any]]:
-    """调用 LLM 按 relationTypes 抽取语义关系；失败或不可用时返回空并交由规则兜底。"""
+    """调用 LLM 抽取语义关系；严格 schema 约束类型，开放 schema 采用原文谓词。"""
     prov = str(provider or os.environ.get("GRAPH_ENGINE_LLM_PROVIDER", "") or "").strip()
     if not prov or len(located) < 2:
         return {}
@@ -413,12 +490,41 @@ def _llm_pairs(
         return {}
 
     by_name = {normalize_name(item["name"]): item for item in located}
+    for item in located:
+        for alias in item.get("aliases") or []:
+            by_name.setdefault(normalize_name(alias), item)
+    open_schema = not _declared_relation_specs(schema)
     pairs: dict[tuple[str, str], dict[str, Any]] = {}
     for item in parsed:
         source = by_name.get(normalize_name(str(item.get("source") or "")))
         target = by_name.get(normalize_name(str(item.get("target") or "")))
-        relation_type = str(item.get("type") or "").strip()
+        relation_type = str(item.get("type") or item.get("predicate") or "").strip()
         if source is None or target is None or source["id"] == target["id"] or not relation_type:
+            continue
+        if open_schema:
+            evidence = _open_relation_evidence(
+                item,
+                text,
+                [source["name"], *(source.get("aliases") or [])],
+                [target["name"], *(target.get("aliases") or [])],
+            )
+            if not evidence:
+                continue
+            record = _pair(
+                source,
+                target,
+                relation_type=relation_type,
+                doc_id=doc_id,
+                snippet=evidence,
+                method="llm_schema",
+                weak=False,
+                predicate=str(item.get("predicate") or relation_type).strip(),
+            )
+            record["confidence"] = round(
+                min(float(record["confidence"]), _confidence(item)) * _LLM_EVIDENCE_FACTOR,
+                4,
+            )
+            _merge(pairs, record, "llm_schema")
             continue
         choice = _strict_relation_choice(schema, source["type"], target["type"], relation_type)
         if choice is None:
@@ -431,8 +537,15 @@ def _llm_pairs(
             target,
             relation_type=resolved_type,
             doc_id=doc_id,
-            snippet=_evidence_snippet(text, source["name"], target["name"]),
+            snippet=_evidence_snippet(
+                text,
+                source["name"],
+                target["name"],
+                source.get("aliases") or [],
+                target.get("aliases") or [],
+            ),
             method="llm_schema",
+            weak=False,
         )
         record["confidence"] = round(
             min(float(record["confidence"]), _confidence(item)), 4
@@ -471,18 +584,19 @@ def _rule_pairs(
                 relation_type, swapped = choice
                 if swapped:
                     source, target = target, source
-                _merge(
-                    pairs,
-                    _pair(
-                        source,
-                        target,
-                        relation_type=relation_type,
-                        doc_id=doc_id,
-                        snippet=sentence,
-                        method="rule_cooccurrence",
-                    ),
-                    "rule_cooccurrence",
+                record = _pair(
+                    source,
+                    target,
+                    relation_type=relation_type,
+                    doc_id=doc_id,
+                    snippet=sentence,
+                    method="rule_cooccurrence",
+                    weak=True,
                 )
+                record["confidence"] = round(
+                    float(record["confidence"]) * _WEAK_CONFIDENCE_FACTOR, 4
+                )
+                _merge(pairs, record, "rule_cooccurrence")
     return pairs
 
 
@@ -512,7 +626,7 @@ def _to_spans(text: str, located: list[dict[str, Any]]) -> list[Any]:
                 text=item["name"],
                 label=item["type"],
                 start_char=start,
-                end_char=start + len(item["name"]),
+                end_char=start + len(item["probe"]),
                 confidence=item["confidence"],
                 metadata={},
             )
@@ -567,10 +681,14 @@ def _semantica_pairs(
             doc_id=doc_id,
             snippet=str(getattr(relation, "context", "") or "") or text,
             method="semantica_cooccurrence",
+            weak=True,
         )
         confidence = getattr(relation, "confidence", None)
         if isinstance(confidence, (int, float)):
             record["confidence"] = round(min(float(confidence), float(record["confidence"])), 4)
+        record["confidence"] = round(
+            float(record["confidence"]) * _WEAK_CONFIDENCE_FACTOR, 4
+        )
         _merge(pairs, record, "semantica_cooccurrence")
     return pairs
 
@@ -593,8 +711,9 @@ def extract_text_relations(
     ``type_resolver`` 为人工修正沉淀的关系类型解析器（P4，``ExtractionConstraints``
     提供）；缺省 None 时按 schema 推导的单一类型落边，行为与既有口径一致。
 
-    ``llm=True`` 时先让模型按 ``graphSchema.relationTypes`` 的端点约束抽语义关系，
-    再叠加 semantica 共现；两者失败都只降级，不影响规则结果。
+    ``llm=True`` 时先按 ``graphSchema.relationTypes`` 抽语义关系；未声明关系类型时
+    开放抽取原文谓词，但要求证据同时回指两端。随后叠加 semantica 共现弱边；
+    任何增强失败都只降级，不影响规则结果。
     """
     body = text or ""
     located = _located_entities(body, entities, graph_id_value)

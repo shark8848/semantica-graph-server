@@ -16,6 +16,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from .graph_quality import audit_cross_document_consistency
+
 # 问题码（与 ikc_sdk.core.models.ontology.ONTOLOGY_ISSUE_CODE_VALUES 对齐，逐字一致）
 ISSUE_ENDPOINT_VIOLATION = "endpoint_violation"
 ISSUE_MISSING_REQUIRED = "missing_required"
@@ -59,6 +61,7 @@ _DATA_TYPE_MAP: dict[str, tuple[type, ...]] = {
 _SINGLE_CARDINALITY = {"1", "0..1", "1..1", "one", "0-1", "1-1"}
 _MAX_ISSUES_DEFAULT = 200
 _MAX_CLASSES_DEFAULT = 40
+_MIN_SUPPORT_DEFAULT = 2
 _PAGE_SIZE_MAX = 200
 
 
@@ -571,6 +574,168 @@ def generate_candidates(
     ]
     truncated = len(classes) > limit
     return {"classes": classes[:limit], "relations": relation_candidates, "truncated": truncated}
+
+
+def _soft_issue(code: str, message: str, names: list[str] | None = None) -> dict[str, Any]:
+    """软 schema 审核项（名称截断，避免大图候选把响应撑爆）。"""
+    unique = list(dict.fromkeys(str(name) for name in (names or []) if str(name or "").strip()))
+    return {"code": code, "message": message, "names": unique[:20]}
+
+
+def suggest_soft_schema(
+    entities: list[Any],
+    relations: list[Any],
+    *,
+    max_classes: int = _MAX_CLASSES_DEFAULT,
+    min_support: int = _MIN_SUPPORT_DEFAULT,
+) -> dict[str, Any]:
+    """把 O-23 候选整理成待人工审核的软 schema（D6；不写 graphSchema、不发布本体）。
+
+    `publishable` 只表达结构上是否具备进入人工发布评审的最低条件，不代表自动发布；
+    `requiresReview` 恒为 true。低支持候选、未解析端点与候选截断均为阻断项。
+    """
+    candidates = generate_candidates(entities, relations, max_classes=max_classes)
+    classes = candidates["classes"]
+    relation_candidates = candidates["relations"]
+    consistency = audit_cross_document_consistency(entities, relations)
+    support = max(int(min_support or _MIN_SUPPORT_DEFAULT), 1)
+
+    blockers: list[dict[str, Any]] = []
+    warnings: list[dict[str, Any]] = []
+    if not entities and not relations:
+        blockers.append(_soft_issue("empty_graph", "图谱没有可归纳的记录。"))
+    elif not classes:
+        blockers.append(_soft_issue("no_entity_types", "图谱实体缺少可归纳的类型。"))
+
+    thin_classes = [item["name"] for item in classes if int(item.get("count") or 0) < support]
+    if thin_classes:
+        blockers.append(
+            _soft_issue(
+                "low_support_entity_type",
+                f"以下实体类型实例数少于 {support}，建议补证后再发布。",
+                thin_classes,
+            )
+        )
+
+    thin_relations = [
+        item["name"] for item in relation_candidates if int(item.get("count") or 0) < support
+    ]
+    if thin_relations:
+        blockers.append(
+            _soft_issue(
+                "low_support_relation",
+                f"以下关系类型实例数少于 {support}，建议补证后再发布。",
+                thin_relations,
+            )
+        )
+
+    unresolved_relations = [
+        item["name"]
+        for item in relation_candidates
+        if not item.get("sourceTypes") or not item.get("targetTypes")
+    ]
+    if unresolved_relations:
+        blockers.append(
+            _soft_issue(
+                "relation_endpoint_unresolved",
+                "以下关系存在无法解析的端点类型，不能据此发布关系约束。",
+                unresolved_relations,
+            )
+        )
+
+    duplicate_count = int(consistency["issueCounts"].get("duplicate_identity") or 0)
+    if duplicate_count:
+        duplicate_keys = [
+            key
+            for item in consistency["issues"]
+            if item["code"] == "duplicate_identity"
+            for key in item.get("keys") or []
+        ]
+        blockers.append(
+            _soft_issue(
+                "duplicate_identity",
+                f"检测到 {duplicate_count} 组跨文档重复身份，需先归一或确认后再发布。",
+                duplicate_keys,
+            )
+        )
+
+    if candidates["truncated"]:
+        blockers.append(
+            _soft_issue(
+                "candidate_truncated",
+                "实体类型候选已截断；请提高 maxClasses 并复核完整候选后再发布。",
+            )
+        )
+
+    weak_count = sum(
+        1
+        for item in relations
+        if bool((getattr(item, "properties", {}) or {}).get("weak"))
+    )
+    weak_ratio = round(weak_count / len(relations), 4) if relations else 0.0
+    if relations and weak_count * 2 >= len(relations):
+        warnings.append(
+            _soft_issue(
+                "weak_relation_heavy",
+                "弱边占比达到一半以上，关系类型归纳可能主要来自共现噪声。",
+            )
+        )
+    if not relations:
+        warnings.append(_soft_issue("no_relations", "当前只有实体候选，关系候选为空。"))
+
+    graph_schema = {
+        "entityTypes": [
+            {
+                "type": item["name"],
+                "name": item["name"],
+                "conceptType": str(item.get("conceptType") or "class"),
+                "properties": [
+                    {
+                        "name": prop["name"],
+                        "propertyKind": str(prop.get("propertyKind") or "data"),
+                        "dataType": str(prop.get("dataType") or ""),
+                        "required": bool(prop.get("required")),
+                    }
+                    for prop in item.get("properties") or []
+                ],
+            }
+            for item in classes
+        ],
+        "relationTypes": [
+            {
+                "type": item["name"],
+                "name": item["name"],
+                "sourceTypes": list(item.get("sourceTypes") or []),
+                "targetTypes": list(item.get("targetTypes") or []),
+            }
+            for item in relation_candidates
+        ],
+    }
+    return {
+        **candidates,
+        "softSchema": {
+            "kind": "soft_schema",
+            "status": "candidate",
+            "requiresReview": True,
+            "publishable": not blockers,
+            "blockers": blockers,
+            "warnings": warnings,
+            "graphSchema": graph_schema,
+            "consistency": consistency,
+            "stats": {
+                "entityCount": len(entities),
+                "relationCount": len(relations),
+                "documentCount": consistency["documentCount"],
+                "multiDocumentEntities": consistency["multiDocumentEntities"],
+                "entityTypeCount": len(classes),
+                "relationTypeCount": len(relation_candidates),
+                "weakRelationCount": weak_count,
+                "weakRelationRatio": weak_ratio,
+                "minSupport": support,
+                "truncated": candidates["truncated"],
+            },
+        },
+    }
 
 
 def diff_products(
