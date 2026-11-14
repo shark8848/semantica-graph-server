@@ -215,6 +215,63 @@ class _FakeLLMExtraction:
         self.provider = _FakeProvider()
 
 
+def test_task_lineage_headers_absent_without_active_task(monkeypatch):
+    import celery
+
+    monkeypatch.setattr(celery, "current_app", SimpleNamespace(current_task=None))
+
+    assert llm_adapter._task_lineage_headers() == {}
+
+
+def test_task_lineage_headers_follow_active_task(monkeypatch):
+    import celery
+
+    request = SimpleNamespace(id="graph-task-1", root_id="graph-root-1")
+    monkeypatch.setattr(
+        celery,
+        "current_app",
+        SimpleNamespace(current_task=SimpleNamespace(request=request)),
+    )
+
+    headers = llm_adapter._task_lineage_headers()
+
+    assert headers["X-IKC-Parent-Task-Id"] == "graph-task-1"
+    assert headers["X-IKC-Root-Task-Id"] == "graph-root-1"
+
+
+def test_extractor_injects_and_replaces_lineage_headers(monkeypatch):
+    import celery
+    import semantica.semantic_extract as sem_extract
+
+    class _Client:
+        def __init__(self, headers=None) -> None:
+            self._custom_headers = dict(headers or {})
+
+        def with_options(self, *, set_default_headers):
+            return _Client(set_default_headers)
+
+    class _Provider:
+        def __init__(self) -> None:
+            self.client = _Client(
+                {"X-Keep": "1", "X-IKC-Parent-Task-Id": "stale-task"}
+            )
+
+    class _Extraction:
+        def __init__(self, *args, **kwargs) -> None:
+            self.provider = _Provider()
+
+    request = SimpleNamespace(id="graph-task-2", root_id="graph-root-2")
+    monkeypatch.setattr(celery, "current_app", SimpleNamespace(current_task=SimpleNamespace(request=request)))
+    monkeypatch.setattr(sem_extract, "LLMExtraction", _Extraction)
+
+    extraction = llm_adapter._extractor(provider="openai", model="m", api_key="k")
+    headers = extraction.provider.client._custom_headers
+
+    assert headers["X-Keep"] == "1"
+    assert headers["X-IKC-Parent-Task-Id"] == "graph-task-2"
+    assert headers["X-IKC-Root-Task-Id"] == "graph-root-2"
+
+
 class _OpenSchemaProvider:
     """开放 schema：实体回证 + 原文谓词关系。"""
 

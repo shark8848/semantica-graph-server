@@ -209,7 +209,7 @@ MCP/application 层能力）：
 
 ## 9. 发布与版本
 
-- 版本：SDK `0.1.5`，与服务端 `graph-engine 0.3.3` 独立演进（SDK 语义版本随 HTTP 契约变化）；
+- 版本：SDK `0.1.5`，与服务端 `graph-engine 0.3.5` 独立演进（SDK 语义版本随 HTTP 契约变化）；
   PyPI 现有 SDK 版本为 0.1.2，0.1.5 发布待授权。
 - 打包：`sdk/python/pyproject.toml`（setuptools，`packages.find include = ["semantica_graph_sdk*"]`）。
 - 安装：`pip install sdk/python`（仓库内）；后续如需对外发布，走 PyPI（与 openwiki-server-sdk 同流程）。

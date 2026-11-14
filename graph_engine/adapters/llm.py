@@ -17,6 +17,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from ..domain.ids import normalize_name
+from ..logging_setup import trace_id_var
 
 logger = logging.getLogger("graph_engine.llm")
 
@@ -43,11 +44,46 @@ def _env_bool(key: str, default: bool = False) -> bool:
     return os.environ.get(key, "").strip().lower() in ("1", "true", "yes") if os.environ.get(key) else default
 
 
+_LINEAGE_HEADERS = ("X-IKC-Parent-Task-Id", "X-IKC-Root-Task-Id", "X-Request-Id")
+
+
+def _task_lineage_headers() -> dict[str, str]:
+    """当前 Celery 任务 → AIGW 可识别的父子任务头；无任务上下文时返回空。"""
+    try:
+        from celery import current_app
+
+        request = getattr(current_app.current_task, "request", None)
+    except Exception:  # pragma: no cover - Celery 未安装/上下文实现差异
+        return {}
+    if request is None:
+        return {}
+    parent_id = str(getattr(request, "id", "") or "").strip()
+    root_id = str(getattr(request, "root_id", "") or parent_id).strip()
+    headers: dict[str, str] = {}
+    if parent_id:
+        headers["X-IKC-Parent-Task-Id"] = parent_id
+    if root_id:
+        headers["X-IKC-Root-Task-Id"] = root_id
+    trace_id = trace_id_var.get()
+    if trace_id:
+        headers["X-Request-Id"] = trace_id
+    return headers
+
+
 def _extractor(*, provider: str, model: str | None, api_key: str | None) -> Any:
     """构造 semantica ``LLMExtraction``，仅复用其 provider 初始化能力。"""
     from semantica.semantic_extract import LLMExtraction
 
-    return LLMExtraction(provider=provider, model=model, api_key=api_key)
+    extraction = LLMExtraction(provider=provider, model=model, api_key=api_key)
+    client = getattr(getattr(extraction, "provider", None), "client", None)
+    if client is not None and hasattr(client, "with_options"):
+        # semantica 会池化 provider；显式替换整组链路头，避免上一任务的父子 ID 残留到下一个任务。
+        inherited = dict(getattr(client, "_custom_headers", {}) or {})
+        for name in _LINEAGE_HEADERS:
+            inherited.pop(name, None)
+        inherited.update(_task_lineage_headers())
+        extraction.provider.client = client.with_options(set_default_headers=inherited)
+    return extraction
 
 
 def _entity_type_specs(

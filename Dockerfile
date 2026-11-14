@@ -27,21 +27,22 @@ WORKDIR /build
 # scripts/build_docker.sh 通过 PIP_INDEX_URL 透传 build-arg。
 ARG PIP_INDEX_URL=
 
-# 依赖层：仅 requirements.txt 变更才失效（torch 等大依赖不因代码改动重复下载）；
+# 本地固定 wheel（ikc-sdk-lib 不在公共 PyPI；日志 SDK 亦为本地包）：
+# 先放入 find-links 供 requirements 解析，再统一安装/清理。
+# 依赖层：仅 requirements.txt / 本地 wheel 变更才失效（torch 等大依赖不因代码改动重复下载）；
 # 同时升级构建工具，供下一步 --no-build-isolation 使用
 COPY requirements.txt ./
+COPY docker/wheels/ /tmp/wheels/
 RUN if [ -n "$PIP_INDEX_URL" ]; then pip config set global.index-url "$PIP_INDEX_URL"; fi \
     && pip install --no-cache-dir --timeout 300 --retries 15 --upgrade pip setuptools wheel \
-    && pip install --no-cache-dir --timeout 300 --retries 15 -r requirements.txt
+    && pip install --no-cache-dir --timeout 300 --retries 15 --find-links /tmp/wheels -r requirements.txt
 
 # 图存储后端驱动（Neo4j Bolt）：**单独一层**，避免把上面数 GB 的依赖层拖着重新下载
 # （见 requirements-neo4j.txt；requirements.txt 故意不含它）
 COPY requirements-neo4j.txt ./
 RUN pip install --no-cache-dir --timeout 300 --retries 15 -r requirements-neo4j.txt
 
-# 私有/本地固定 wheel（IKC Log Center SDK：远程日志投递，仅 log_center_sdk、不含服务端；
-# 由 scripts/build_docker.sh 预置）
-COPY docker/wheels/ /tmp/wheels/
+# 私有/本地固定 wheel 兜底安装（requirements 未声明的 IKC Log Center SDK 等）
 RUN test "$(find /tmp/wheels -maxdepth 1 -name '*.whl' | wc -l)" -ge 1 \
     && pip install --no-cache-dir /tmp/wheels/*.whl \
     && rm -rf /tmp/wheels
@@ -57,7 +58,7 @@ RUN python -c "from pathlib import Path; import semantica; p=Path(semantica.__fi
 # ---------- 阶段 2：运行时 ----------
 FROM python:3.12-slim AS runtime
 
-ARG VERSION=0.3.4
+ARG VERSION=0.3.6
 
 # HAProxy 反向代理 + gettext（envsubst 渲染 stats 账号与引擎端口）
 RUN apt-get update \

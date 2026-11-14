@@ -19,8 +19,8 @@
 
 ```bash
 cd /home/sharkyai/semantica-graph-server
-bash scripts/build_docker.sh        # 构建 ikc-graph-engine:0.3.3（多阶段；首次下载 torch 等大依赖）
-                                    # 同时导出离线包 docker/images/ikc-graph-engine_0.3.3.tar.gz（--no-save 可跳过）
+bash scripts/build_docker.sh        # 构建 ikc-graph-engine:0.3.6（多阶段；首次下载 torch 等大依赖）
+                                    # 同时导出离线包 docker/images/ikc-graph-engine_0.3.6.tar.gz（--no-save 可跳过）
 docker compose up -d                # 启动（HAProxy 入口 18180 HTTP+Portal / 18151 gRPC / 8406 stats）
 curl -s http://127.0.0.1:18180/health
 curl -s http://127.0.0.1:18180/api/health       # Explorer 门户
@@ -31,7 +31,7 @@ bash scripts/docker_smoke.sh        # 8 项冒烟（脚本内部会自行 compos
 
 | 镜像:标签 | 体积（估算） | 来源 | 用途 |
 | --- | --- | --- | --- |
-| `ikc-graph-engine:0.3.3` | 实测 `docker images` **11.3 GB**（`image inspect .Size` 3.65 GB；0.1.0 历史口径） | `Dockerfile` 多阶段（`builder` → `python:3.12-slim` runtime） | 单镜像内含引擎（HTTP/gRPC/Celery/MCP/CLI/Portal）+ HAProxy 代理层 + gettext(envsubst) |
+| `ikc-graph-engine:0.3.6` | 实测 `docker images` **11.3 GB**（`image inspect .Size` 3.65 GB；0.1.0 历史口径） | `Dockerfile` 多阶段（`builder` → `python:3.12-slim` runtime） | 单镜像内含引擎（HTTP/gRPC/Celery/MCP/CLI/Portal）+ HAProxy 代理层 + gettext(envsubst) |
 
 **外部依赖镜像（可选；不走本仓 `Dockerfile`，由独立脚本准备，见 2.4 / 7.5）**：
 
@@ -79,7 +79,7 @@ ss -ltn | grep -E ':(18180|18151|8406)\b'       # 应无输出（端口空闲）
 
 ```bash
 cd /home/sharkyai/semantica-graph-server
-bash scripts/build_docker.sh              # 版本取自 pyproject.toml → ikc-graph-engine:0.3.3（并导出 docker/images/*.tar.gz）
+bash scripts/build_docker.sh              # 版本取自 pyproject.toml → ikc-graph-engine:0.3.6（并导出 docker/images/*.tar.gz）
 bash scripts/build_docker.sh --no-save    # 只构建，不导出离线包
 bash scripts/build_docker.sh --no-cache   # 需要强制重建依赖层时
 bash scripts/build_docker.sh --pull       # 先拉最新 python:3.12-slim 基础镜像
@@ -91,7 +91,7 @@ IMAGE_TAG=graph-engine:test bash scripts/build_docker.sh   # 自定义 tag（com
   改代码不重复下载大依赖；`runtime` 只复制安装产物 + HAProxy/gettext。
 - 构建完成后脚本打印镜像体积；`docker images | grep graph-engine` 可核验。
 - **离线包**：构建完成后脚本自动 `docker save | gzip` 导出到 `docker/images/<tag>.tar.gz`
-  （文件名由 tag 推导，`:`/`/` 换成 `_`：`ikc-graph-engine:0.3.3` → `ikc-graph-engine_0.3.3.tar.gz`）。
+  （文件名由 tag 推导，`:`/`/` 换成 `_`：`ikc-graph-engine:0.3.6` → `ikc-graph-engine_0.3.6.tar.gz`）。
   数 GB 镜像 gzip 需几分钟；只重建镜像、不要包时加 `--no-save`。
 - **实测**：本机单次构建约 13–15 分钟（`requirements.txt` 变更会触发依赖层重装，需重新下载
   torch/nvidia 等数 GB wheel）；仅改 `graph_engine/` 代码时依赖层命中缓存，构建在分钟级完成。
@@ -100,24 +100,24 @@ IMAGE_TAG=graph-engine:test bash scripts/build_docker.sh   # 自定义 tag（com
   本地 venv 有 `redis 8.1.0` 而镜像没有，导致容器内 worker 一启动就崩、异步作业永久 `pending`
   （现已改为 `celery[redis]>=5.3`）。
 
-### 2.3 无外网构建机（离线依赖预置，未实测）
+### 2.3 本地 wheel 与无外网构建
 
-路径 A（本地 wheel 源，推荐）：在**有外网**的机器导出依赖 wheel，再拷到构建机
-（`docker/wheels/` 已加入 `.gitignore`，不会入库）：
+`scripts/build_docker.sh` 会按 `requirements.txt` / `pyproject.toml` 的版本 pin 自动预置
+`ikc-sdk-lib`（`IKC_SDK_DIST`，缺省 `/home/sharkyai/ikc-sdk-lib/dist`）与
+`ikc-log-center-sdk`（`IKC_LOG_CENTER_DIST`）wheel 到 `docker/wheels/`；Dockerfile 通过
+`pip --find-links /tmp/wheels` 解析，因此本机构建无需手工改 Dockerfile。
+`docker/wheels/` 已加入 `.gitignore`，不会入库。
+
+完全无外网构建机仍需在**有外网**的同版本 Python 环境导出其余依赖 wheel，再拷到构建机：
 
 ```bash
 # 有外网机器（同版本 Python 环境）
-pip download -r requirements.txt -d docker/wheels     # 含 ikc-sdk-lib==0.45.0
+pip download -r requirements.txt -d docker/wheels
 # 拷到构建机：scp -r docker/wheels 构建机:.../semantica-graph-server/docker/
 ```
 
-构建机上在 `Dockerfile` 的 builder 阶段临时追加（仅离线构建时改，勿入库）：
-
-```dockerfile
-COPY docker/wheels/ ./wheels/
-RUN pip install --no-cache-dir --timeout 300 --retries 15 --find-links ./wheels --upgrade pip setuptools wheel \
-    && pip install --no-cache-dir --timeout 300 --retries 15 --find-links ./wheels -r requirements.txt
-```
+构建机执行 `bash scripts/build_docker.sh --no-save`；脚本会在保留已拷贝 wheel 的基础上补齐
+两个本地 pin 包，再由 Dockerfile 统一按 `--find-links` 解析。
 
 路径 B（内网 / 加速 PyPI 镜像）：构建时传 `PIP_INDEX_URL`，脚本会作为 build-arg 交给 builder：
 
@@ -155,7 +155,7 @@ NEO4J_BASE_IMAGE=hub.rat.dev/library/neo4j:5.26-community bash scripts/build_neo
 
 ```bash
 cd /home/sharkyai/semantica-graph-server
-bash scripts/build_docker.sh                                    # → docker/images/ikc-graph-engine_0.3.3.tar.gz
+bash scripts/build_docker.sh                                    # → docker/images/ikc-graph-engine_0.3.6.tar.gz
 docker images | grep graph-engine                               # 核验镜像与 tag
 ```
 
@@ -163,26 +163,26 @@ docker images | grep graph-engine                               # 核验镜像�
 
 ```bash
 mkdir -p docker/images
-docker save ikc-graph-engine:0.3.3 | gzip > docker/images/ikc-graph-engine_0.3.3.tar.gz
-# 或：docker save -o docker/images/ikc-graph-engine_0.3.3.tar ikc-graph-engine:0.3.3
+docker save ikc-graph-engine:0.3.6 | gzip > docker/images/ikc-graph-engine_0.3.6.tar.gz
+# 或：docker save -o docker/images/ikc-graph-engine_0.3.6.tar ikc-graph-engine:0.3.6
 ```
 
 compose 侧文件与校验和仍手工打包：
 
 ```bash
-tar czf docker/images/graph-engine-compose-0.3.3.tgz \
+tar czf docker/images/graph-engine-compose-0.3.6.tgz \
   docker-compose.yml docker/.env.example config/engine.example.yaml docs/本地Docker部署手册.md
 
-cd docker/images && sha256sum ikc-graph-engine_0.3.3.tar.gz graph-engine-compose-0.3.3.tgz \
-  > graph-engine-0.3.3-SHA256SUMS.txt
+cd docker/images && sha256sum ikc-graph-engine_0.3.6.tar.gz graph-engine-compose-0.3.6.tgz \
+  > graph-engine-0.3.6-SHA256SUMS.txt
 ```
 
 传输（scp / rsync / U 盘均可）：
 
 ```bash
-scp docker/images/ikc-graph-engine_0.3.3.tar.gz \
-    docker/images/graph-engine-compose-0.3.3.tgz \
-    docker/images/graph-engine-0.3.3-SHA256SUMS.txt \
+scp docker/images/ikc-graph-engine_0.3.6.tar.gz \
+    docker/images/graph-engine-compose-0.3.6.tgz \
+    docker/images/graph-engine-0.3.6-SHA256SUMS.txt \
     root@SERVER:/opt/graph-engine/_release/
 ```
 
@@ -205,12 +205,12 @@ NEO4J_VERSION=5.26-community bash scripts/build_neo4j.sh --load /opt/graph-engin
 
 ```bash
 mkdir -p /opt/graph-engine && cd /opt/graph-engine
-tar xzf _release/graph-engine-compose-0.3.3.tgz
-sha256sum -c _release/graph-engine-0.3.3-SHA256SUMS.txt
+tar xzf _release/graph-engine-compose-0.3.6.tgz
+sha256sum -c _release/graph-engine-0.3.6-SHA256SUMS.txt
 
-docker load -i _release/ikc-graph-engine_0.3.3.tar.gz
+docker load -i _release/ikc-graph-engine_0.3.6.tar.gz
 docker images | grep graph-engine       # 与第 1 节清单一致
-docker compose config --images          # 应为 ikc-graph-engine:0.3.3
+docker compose config --images          # 应为 ikc-graph-engine:0.3.6
 ```
 
 ## 5. 配置 `.env`
@@ -370,7 +370,7 @@ docker run -d --name graph-engine --restart unless-stopped \
   -v /opt/graph-engine/logs:/app/logs \
   --env-file /opt/graph-engine/.env \
   -p 18180:8080 -p 18151:50051 -p 8406:8404 \
-  ikc-graph-engine:0.3.3
+  ikc-graph-engine:0.3.6
 ```
 
 验证与第 6 节相同（`docker compose ps` 换成 `docker ps --filter name=graph-engine`，
@@ -393,7 +393,7 @@ docker run -d --name graph-engine --restart unless-stopped \
   -e GRAPH_ENGINE_CELERY_BACKEND=redis://:密码@host.docker.internal:6379/13 \
   -v /opt/graph-engine/data:/app/data \
   -p 18180:8080 -p 18151:50051 -p 8406:8404 \
-  ikc-graph-engine:0.3.3
+  ikc-graph-engine:0.3.6
 ```
 
 - registrar 镜像与 `graph.yaml` profile 由 `rag-celery-registrar` 的
@@ -457,7 +457,7 @@ bash scripts/build_docker.sh
 docker compose up -d --build          # 避免复用同 tag 旧镜像
 
 # 目标机（离线包路径）
-docker load -i _release/ikc-graph-engine_0.3.3.tar.gz
+docker load -i _release/ikc-graph-engine_0.3.6.tar.gz
 docker compose up -d --no-build
 
 # 回滚：保留上一个 tar，load 后用同一份 compose 重建
