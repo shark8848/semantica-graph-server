@@ -6,6 +6,13 @@ open-ikc 的图谱服务能力可消费本引擎。
 权威设计文档：`docs/解决方案.md`；gRPC 契约：`proto/graph/v1/graph.proto`；
 部署：`docs/本地Docker部署手册.md`（本地构建/启动/离线迁移/运维），速查版 `docs/Docker部署与HAProxy.md`。
 
+## 全系列文件访问硬约束（ikc-*）
+
+- 文件体只认 PyUploadX `fileId`；正文读取一律 `client.download(file_id, dest)`。
+- 新链路禁止生成或透传预签名 URL、MinIO/S3 地址、`bucket/object_key`。
+- Markdown / 图资产统一 `ikc-asset://<fileId>`；任务载荷只传 `file_id` / `fileId`。
+- 权威口径：`/home/sharkyai/ikc-demo/docs/文件访问与下载统一契约.md`。
+
 ## Project Structure & Module Organization
 
 - `docs/解决方案.md` — 设计方案（五面接口、分层、稳定 ID/合并/证据/置信度语义）。
