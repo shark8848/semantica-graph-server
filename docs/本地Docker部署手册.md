@@ -67,7 +67,7 @@ ss -ltn | grep -E ':(18180|18151|8406)\b'       # 应无输出（端口空闲）
 ```
 
 - **依赖源**：构建机需可访问 PyPI。builder 阶段安装 `requirements.txt`，其中包含跨层共享模型
-  SDK `ikc-sdk-lib==0.45.0`（引擎 `domain`/`application`/`interfaces` 直接 `import ikc_sdk`），
+  SDK `ikc-sdk-lib==0.47.0`（引擎 `domain`/`application`/`interfaces` 直接 `import ikc_sdk`），
   缺该包容器会启动失败；离线构建机见 2.3。
 - **宿主 Redis（Celery broker/backend）**：compose 栈**不启动任何 redis 容器**，默认连宿主本地 Redis
   （`redis://:1qaz2wsx3edc@host.docker.internal:6379/0`）；接入 `ikc-demo` 统一栈时改用 broker db12 /
@@ -125,7 +125,7 @@ pip download -r requirements.txt -d docker/wheels
 PIP_INDEX_URL=https://<内网源>/simple bash scripts/build_docker.sh --no-save
 ```
 
-需该源已同步 `ikc-sdk-lib==0.45.0` 与 semantica 全量依赖；不传则保持 pip 缺省源。
+需该源已同步 `ikc-sdk-lib==0.47.0` 与 semantica 全量依赖；不传则保持 pip 缺省源。
 
 > 两条路径都必须在 builder 内完成依赖安装；`runtime` 阶段是 `COPY --from=builder`，不重新联网装包。
 
@@ -495,7 +495,7 @@ docker compose up -d --no-build
 
 | 现象 | 根因 | 处置 |
 | --- | --- | --- |
-| 容器反复重启、日志 `[error] 引擎未在 30s 内就绪` / `引擎进程退出` | 引擎自身启动失败（依赖缺失、DB 不可写等）；入口脚本 fail-fast 是有意设计 | `docker logs graph-engine-engine-1` 看引擎 traceback；常见为 `ModuleNotFoundError: ikc_sdk`（镜像未含 `ikc-sdk-lib==0.45.0`，需重建镜像） |
+| 容器反复重启、日志 `[error] 引擎未在 30s 内就绪` / `引擎进程退出` | 引擎自身启动失败（依赖缺失、DB 不可写等）；入口脚本 fail-fast 是有意设计 | `docker logs graph-engine-engine-1` 看引擎 traceback；常见为 `ModuleNotFoundError: ikc_sdk`（镜像未含 `ikc-sdk-lib==0.47.0`，需重建镜像） |
 | `sqlite3.OperationalError: unable to open database file` | 宿主挂载目录不可写（容器 uid 1000，且当前正走 SQLite 后端） | `sudo chown -R 1000:1000 <数据目录>` |
 | 引擎日志 `Neo4j 不可达（bolt://…）→ 降级 SQLite` | 图库没起 / 地址口令不对（缺省后端是 Neo4j，降级不拦启动） | `bash scripts/docker-run-neo4j.sh status`；核对 `GRAPH_ENGINE_NEO4J_*` 与 `NEO4J_PASSWORD`；确认引擎能解析到图库容器名或用 `host.docker.internal` |
 | 异步作业长期 `pending` | ①容器内 worker 未启动（broker 不可达）；②镜像缺 `redis` 包（kombu redis 传输导入失败，worker 启动即崩，日志含 `'NoneType' object has no attribute 'Redis'`） | ①确认宿主 Redis 监听 `0.0.0.0` 且有密码；②确认 `requirements.txt` 为 `celery[redis]>=5.3` 并重建镜像；`docker logs ... \| grep -i celery`；也可改同步调用（不加 `async`） |
@@ -511,7 +511,7 @@ docker compose up -d --no-build
 ## 11. 与 SDK / 上层服务对接
 
 - 应用侧集成推荐用 SDK（独立包 `semantica-graph-sdk`；本地版本 0.1.5，PyPI 现有 0.1.2；
-  依赖 `httpx` + `ikc-sdk-lib==0.45.0`）：
+  依赖 `httpx` + `ikc-sdk-lib==0.47.0`）：
 
 ```bash
 pip install "semantica-graph-sdk==0.1.2"   # PyPI 现有版本；本地 0.1.5 用 pip install sdk/python
@@ -528,7 +528,7 @@ with GraphEngineClient("http://<服务器IP>:18180") as client:   # 本机直连
 
 - 覆盖 `graphs`（CRUD/建图合并/统计/查询/路径/分析/导出/SPARQL/检索）与 `jobs`（run/get/list/wait），
   同步 + 异步双客户端，统一 envelope/错误码/traceId 语义；用法见 `sdk/python/README.md`。
-- 引擎线缆形状单一来源为 `ikc-sdk-lib==0.45.0`（图谱资产 G8 / `GraphEngine*` 引擎 DTO / 六个 Celery 载荷 /
+- 引擎线缆形状单一来源为 `ikc-sdk-lib==0.47.0`（图谱资产 G8 / `GraphEngine*` 引擎 DTO / 六个 Celery 载荷 /
   `graph_schema` / `graph_merge` / `graph_constraints` 纯规则 / 23 位 traceId G2），上层服务按同一套模型校验，
   避免字段漂移。
 
@@ -542,7 +542,7 @@ with GraphEngineClient("http://<服务器IP>:18180") as client:   # 本机直连
 | 端口 | 18011 / 50052 / 8404 | 18180 / 18151 / 8406（容器内 8080 / 50051 / 8404；门户经 8080 同入口） |
 | 数据卷 | `openwiki-server_app_data` | `graph-engine_engine_data` / `graph-engine_engine_logs` |
 | 冒烟脚本 | 无（手册内逐条 curl） | `bash scripts/docker_smoke.sh`（含门户/引擎/gRPC/回环隔离/非 root/CLI/MCP） |
-| 额外依赖 | 镜像内置可选 `ikc-log-center-sdk`（仅 SDK，不含服务端） | 镜像内置必需 `ikc-sdk-lib==0.45.0`（构建/离线预置见 2.1/2.3） |
+| 额外依赖 | 镜像内置可选 `ikc-log-center-sdk`（仅 SDK，不含服务端） | 镜像内置必需 `ikc-sdk-lib==0.47.0`（构建/离线预置见 2.1/2.3） |
 
 ## 13. 相关文档
 
