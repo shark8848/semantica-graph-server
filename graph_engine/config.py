@@ -88,8 +88,13 @@ class Settings:
     semantica_enabled: bool = field(
         default_factory=lambda: os.environ.get("GRAPH_ENGINE_SEMANTICA", "1") != "0"
     )
-    # 图存储后端：缺省 neo4j（外部图库 Bolt）；不可用时启动失败，显式 sqlite 才回旧口径
-    store_backend: str = field(default_factory=lambda: _env("GRAPH_ENGINE_STORE_BACKEND", "neo4j"))
+    # 图存储后端：neo4j / sqlite / postgresql / mysql。
+    # 未显式配置时：有 db_url 按 URL 方言，否则回缺省 neo4j（与历史口径一致）。
+    store_backend: str = field(default_factory=lambda: _env("GRAPH_ENGINE_STORE_BACKEND", ""))
+    db_url: str = field(
+        default_factory=lambda: _env("GRAPH_ENGINE_DB_URL", "")
+        or _env("GRAPH_ENGINE_DATABASE_URL", "")
+    )
     # 检索后端：builtin = 内置词法（零依赖，缺省）；none = 不注入后端（/search 恒为确定降级）
     retrieval_backend: str = field(
         default_factory=lambda: _env("GRAPH_ENGINE_RETRIEVAL_BACKEND", "builtin")
@@ -131,3 +136,14 @@ class Settings:
         data_dir = Path(self.data_dir)
         data_dir.mkdir(parents=True, exist_ok=True)
         return str(data_dir / "engine.db")
+
+    @property
+    def resolved_store_backend(self) -> str:
+        backend = (self.store_backend or "").strip().lower()
+        if backend:
+            return "postgresql" if backend == "postgres" else backend
+        if self.db_url:
+            from .persistence.db import dialect_from_url
+
+            return dialect_from_url(self.db_url)
+        return "neo4j"

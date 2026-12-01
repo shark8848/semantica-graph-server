@@ -1,4 +1,4 @@
-"""SQLite 主存储：graphs / entities / relations / jobs 四表，WAL + 线程安全。
+"""SQL 主存储：SQLite / PostgreSQL / MySQL 共用一套 SQL，进程内互斥锁保证线程安全。
 
 实体与关系均以稳定 ID 为主键，属性/别名/证据以 JSON 列存储，
 保持与 open-ikc 现有 DTO 一致（evidence/confidence/status/时间戳）。
@@ -7,13 +7,13 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 import threading
 from datetime import datetime, timezone
 from typing import Any, Iterable
 
 from ..domain.models import EntityRecord, GraphMeta, RelationRecord
 from ..errors import ConflictError, NotFoundError
+from .db import Connection, create_connection, dialect_from_url, sqlite_path_from_url
 
 
 def _now_iso() -> str:
@@ -89,19 +89,183 @@ CREATE TABLE IF NOT EXISTS jobs (
 );
 """
 
+# MySQL 8：TEXT 不能直接做主键/索引，改 VARCHAR；索引必须在 CREATE TABLE 内声明。
+_SCHEMA_SQL_MYSQL = """
+CREATE TABLE IF NOT EXISTS graphs (
+  graph_id    VARCHAR(128) PRIMARY KEY,
+  name        VARCHAR(512) NOT NULL DEFAULT '',
+  kb_id       VARCHAR(128) NOT NULL DEFAULT '',
+  tenant_id   VARCHAR(128) NOT NULL DEFAULT '',
+  owner_id    VARCHAR(128) NOT NULL DEFAULT '',
+  schema_json LONGTEXT NOT NULL,
+  status      VARCHAR(32) NOT NULL DEFAULT 'active',
+  created_at  VARCHAR(64) NOT NULL,
+  updated_at  VARCHAR(64) NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+CREATE TABLE IF NOT EXISTS entities (
+  entity_id       VARCHAR(160) PRIMARY KEY,
+  graph_id        VARCHAR(128) NOT NULL,
+  doc_id          VARCHAR(160) NOT NULL DEFAULT '',
+  entity_type     VARCHAR(128) NOT NULL,
+  name            VARCHAR(1024) NOT NULL,
+  normalized_name VARCHAR(1024) NOT NULL,
+  properties_json LONGTEXT NOT NULL,
+  aliases_json    LONGTEXT NOT NULL,
+  evidence_json   LONGTEXT NOT NULL,
+  confidence      DOUBLE NOT NULL DEFAULT 1.0,
+  status          VARCHAR(32) NOT NULL DEFAULT 'active',
+  created_at      VARCHAR(64) NOT NULL,
+  updated_at      VARCHAR(64) NOT NULL,
+  KEY idx_entities_graph (graph_id, status, entity_type)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+CREATE TABLE IF NOT EXISTS relations (
+  relation_id       VARCHAR(160) PRIMARY KEY,
+  graph_id          VARCHAR(128) NOT NULL,
+  doc_id            VARCHAR(160) NOT NULL DEFAULT '',
+  relation_type     VARCHAR(128) NOT NULL,
+  source_entity_id  VARCHAR(160) NOT NULL,
+  target_entity_id  VARCHAR(160) NOT NULL,
+  properties_json   LONGTEXT NOT NULL,
+  evidence_json     LONGTEXT NOT NULL,
+  confidence        DOUBLE NOT NULL DEFAULT 1.0,
+  status            VARCHAR(32) NOT NULL DEFAULT 'active',
+  created_at        VARCHAR(64) NOT NULL,
+  updated_at        VARCHAR(64) NOT NULL,
+  KEY idx_relations_graph (graph_id, status, relation_type)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+CREATE TABLE IF NOT EXISTS graph_constraints (
+  graph_id         VARCHAR(128) PRIMARY KEY,
+  constraints_json LONGTEXT NOT NULL,
+  updated_at       VARCHAR(64) NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+CREATE TABLE IF NOT EXISTS graph_ontology (
+  graph_id         VARCHAR(128) NOT NULL,
+  ontology_id      VARCHAR(128) NOT NULL DEFAULT '',
+  ontology_version INT NOT NULL,
+  product_json     LONGTEXT NOT NULL,
+  created_at       VARCHAR(64) NOT NULL,
+  PRIMARY KEY (graph_id, ontology_version)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+CREATE TABLE IF NOT EXISTS jobs (
+  job_id       VARCHAR(160) PRIMARY KEY,
+  graph_id     VARCHAR(128) NOT NULL DEFAULT '',
+  task         VARCHAR(128) NOT NULL,
+  status       VARCHAR(32) NOT NULL DEFAULT 'pending',
+  payload_json LONGTEXT NOT NULL,
+  result_json  LONGTEXT,
+  error        TEXT,
+  created_at   VARCHAR(64) NOT NULL,
+  updated_at   VARCHAR(64) NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+"""
 
-class SqliteGraphStore:
-    """SQLite 图存储实现。进程内单连接 + 互斥锁，保证读写原子性。"""
+_UPSERT_CONSTRAINTS_SQL = (
+    "INSERT INTO graph_constraints(graph_id, constraints_json, updated_at) VALUES (?,?,?)"
+    " ON CONFLICT(graph_id) DO UPDATE SET"
+    " constraints_json=excluded.constraints_json, updated_at=excluded.updated_at"
+)
+_UPSERT_CONSTRAINTS_MYSQL = (
+    "INSERT INTO graph_constraints(graph_id, constraints_json, updated_at) VALUES (?,?,?)"
+    " ON DUPLICATE KEY UPDATE"
+    " constraints_json=VALUES(constraints_json), updated_at=VALUES(updated_at)"
+)
 
-    def __init__(self, db_path: str) -> None:
-        self.db_path = db_path
+_UPSERT_ONTOLOGY_SQL = (
+    "INSERT INTO graph_ontology(graph_id, ontology_id, ontology_version, product_json, created_at)"
+    " VALUES (?,?,?,?,?)"
+    " ON CONFLICT(graph_id, ontology_version) DO UPDATE SET"
+    " ontology_id=excluded.ontology_id, product_json=excluded.product_json, created_at=excluded.created_at"
+)
+_UPSERT_ONTOLOGY_MYSQL = (
+    "INSERT INTO graph_ontology(graph_id, ontology_id, ontology_version, product_json, created_at)"
+    " VALUES (?,?,?,?,?)"
+    " ON DUPLICATE KEY UPDATE"
+    " ontology_id=VALUES(ontology_id), product_json=VALUES(product_json),"
+    " created_at=VALUES(created_at)"
+)
+
+_UPSERT_ENTITY_SQL = (
+    "INSERT INTO entities(entity_id, graph_id, doc_id, entity_type, name, normalized_name,"
+    " properties_json, aliases_json, evidence_json, confidence, status, created_at, updated_at)"
+    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)"
+    " ON CONFLICT(entity_id) DO UPDATE SET"
+    " doc_id=excluded.doc_id, entity_type=excluded.entity_type, name=excluded.name,"
+    " normalized_name=excluded.normalized_name, properties_json=excluded.properties_json,"
+    " aliases_json=excluded.aliases_json, evidence_json=excluded.evidence_json,"
+    " confidence=excluded.confidence, status=excluded.status, updated_at=excluded.updated_at"
+)
+_UPSERT_ENTITY_MYSQL = (
+    "INSERT INTO entities(entity_id, graph_id, doc_id, entity_type, name, normalized_name,"
+    " properties_json, aliases_json, evidence_json, confidence, status, created_at, updated_at)"
+    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)"
+    " ON DUPLICATE KEY UPDATE"
+    " doc_id=VALUES(doc_id), entity_type=VALUES(entity_type), name=VALUES(name),"
+    " normalized_name=VALUES(normalized_name), properties_json=VALUES(properties_json),"
+    " aliases_json=VALUES(aliases_json), evidence_json=VALUES(evidence_json),"
+    " confidence=VALUES(confidence), status=VALUES(status), updated_at=VALUES(updated_at)"
+)
+
+_UPSERT_RELATION_SQL = (
+    "INSERT INTO relations(relation_id, graph_id, doc_id, relation_type, source_entity_id,"
+    " target_entity_id, properties_json, evidence_json, confidence, status, created_at, updated_at)"
+    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
+    " ON CONFLICT(relation_id) DO UPDATE SET"
+    " properties_json=excluded.properties_json, evidence_json=excluded.evidence_json,"
+    " confidence=excluded.confidence, status=excluded.status, updated_at=excluded.updated_at"
+)
+_UPSERT_RELATION_MYSQL = (
+    "INSERT INTO relations(relation_id, graph_id, doc_id, relation_type, source_entity_id,"
+    " target_entity_id, properties_json, evidence_json, confidence, status, created_at, updated_at)"
+    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
+    " ON DUPLICATE KEY UPDATE"
+    " properties_json=VALUES(properties_json), evidence_json=VALUES(evidence_json),"
+    " confidence=VALUES(confidence), status=VALUES(status), updated_at=VALUES(updated_at)"
+)
+
+
+class SqlGraphStore:
+    """SQL 图存储实现（SQLite / PostgreSQL / MySQL）。进程内单连接 + 互斥锁保证读写原子性。"""
+
+    def __init__(
+        self,
+        db_path: str | None = None,
+        *,
+        db_url: str | None = None,
+        backend: str | None = None,
+    ) -> None:
+        resolved = (backend or (dialect_from_url(db_url) if db_url else "") or "sqlite").strip().lower()
+        if db_path:
+            resolved = "sqlite"
+        if resolved == "postgres":
+            resolved = "postgresql"
+        if resolved not in ("sqlite", "postgresql", "mysql"):
+            raise ValueError(f"unsupported storage backend: {resolved!r}")
+
+        self.backend = resolved
+        self.db_url = db_url
+        if resolved == "sqlite":
+            path = db_path or (sqlite_path_from_url(db_url) if db_url else "")
+            if not path:
+                from ..config import Settings
+
+                path = Settings().resolved_db_path
+            self.db_path = str(path)
+        else:
+            self.db_path = ""
+
         self._lock = threading.RLock()
-        self._conn = sqlite3.connect(db_path, check_same_thread=False)
-        self._conn.row_factory = sqlite3.Row
+        self._conn: Connection = create_connection(
+            backend=resolved,
+            db_path=self.db_path or None,
+            db_url=db_url,
+        )
         with self._lock:
-            self._conn.executescript(_SCHEMA_SQL)
-            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.executescript(_SCHEMA_SQL_MYSQL if resolved == "mysql" else _SCHEMA_SQL)
             self._conn.commit()
+
+    @property
+    def dialect(self) -> str:
+        return self.backend
 
     # ---------- graphs ----------
 
@@ -188,9 +352,9 @@ class SqliteGraphStore:
         with self._lock:
             self.get_graph_or_raise(graph_id)
             self._conn.execute(
-                "INSERT INTO graph_constraints(graph_id, constraints_json, updated_at) VALUES (?,?,?)"
-                " ON CONFLICT(graph_id) DO UPDATE SET"
-                " constraints_json=excluded.constraints_json, updated_at=excluded.updated_at",
+                _UPSERT_CONSTRAINTS_MYSQL
+                if self.backend == "mysql"
+                else _UPSERT_CONSTRAINTS_SQL,
                 (graph_id, json.dumps(payload, ensure_ascii=False), _now_iso()),
             )
             self._conn.commit()
@@ -207,10 +371,7 @@ class SqliteGraphStore:
         with self._lock:
             self.get_graph_or_raise(graph_id)
             self._conn.execute(
-                "INSERT INTO graph_ontology(graph_id, ontology_id, ontology_version, product_json, created_at)"
-                " VALUES (?,?,?,?,?)"
-                " ON CONFLICT(graph_id, ontology_version) DO UPDATE SET"
-                " ontology_id=excluded.ontology_id, product_json=excluded.product_json, created_at=excluded.created_at",
+                _UPSERT_ONTOLOGY_MYSQL if self.backend == "mysql" else _UPSERT_ONTOLOGY_SQL,
                 (graph_id, str(ontology_id or ""), version, json.dumps(payload, ensure_ascii=False), now),
             )
             self._conn.commit()
@@ -241,7 +402,7 @@ class SqliteGraphStore:
         return [self._row_to_ontology(row) for row in rows]
 
     @staticmethod
-    def _row_to_ontology(row: sqlite3.Row) -> dict[str, Any]:
+    def _row_to_ontology(row: Any) -> dict[str, Any]:
         try:
             product = json.loads(row["product_json"] or "{}")
         except Exception:  # noqa: BLE001 - 坏 JSON 视作空产物（快照坏不能拖垮读面）
@@ -263,14 +424,7 @@ class SqliteGraphStore:
             existing = self.get_entity_locked(record.entity_id)
             merged = merge_entity(existing, record)
             self._conn.execute(
-                "INSERT INTO entities(entity_id, graph_id, doc_id, entity_type, name, normalized_name,"
-                " properties_json, aliases_json, evidence_json, confidence, status, created_at, updated_at)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)"
-                " ON CONFLICT(entity_id) DO UPDATE SET"
-                " doc_id=excluded.doc_id, entity_type=excluded.entity_type, name=excluded.name,"
-                " normalized_name=excluded.normalized_name, properties_json=excluded.properties_json,"
-                " aliases_json=excluded.aliases_json, evidence_json=excluded.evidence_json,"
-                " confidence=excluded.confidence, status=excluded.status, updated_at=excluded.updated_at",
+                _UPSERT_ENTITY_MYSQL if self.backend == "mysql" else _UPSERT_ENTITY_SQL,
                 (
                     merged.entity_id,
                     merged.graph_id,
@@ -330,12 +484,7 @@ class SqliteGraphStore:
             existing = self.get_relation_locked(record.relation_id)
             merged = merge_relation(existing, record)
             self._conn.execute(
-                "INSERT INTO relations(relation_id, graph_id, doc_id, relation_type, source_entity_id,"
-                " target_entity_id, properties_json, evidence_json, confidence, status, created_at, updated_at)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
-                " ON CONFLICT(relation_id) DO UPDATE SET"
-                " properties_json=excluded.properties_json, evidence_json=excluded.evidence_json,"
-                " confidence=excluded.confidence, status=excluded.status, updated_at=excluded.updated_at",
+                _UPSERT_RELATION_MYSQL if self.backend == "mysql" else _UPSERT_RELATION_SQL,
                 (
                     merged.relation_id,
                     merged.graph_id,
@@ -632,7 +781,7 @@ class SqliteGraphStore:
     # ---------- row mapping ----------
 
     @staticmethod
-    def _row_to_graph(row: sqlite3.Row) -> GraphMeta:
+    def _row_to_graph(row: Any) -> GraphMeta:
         return GraphMeta(
             graph_id=row["graph_id"],
             name=row["name"],
@@ -646,7 +795,7 @@ class SqliteGraphStore:
         )
 
     @staticmethod
-    def _row_to_entity(row: sqlite3.Row) -> EntityRecord:
+    def _row_to_entity(row: Any) -> EntityRecord:
         return EntityRecord(
             entity_id=row["entity_id"],
             graph_id=row["graph_id"],
@@ -664,7 +813,7 @@ class SqliteGraphStore:
         )
 
     @staticmethod
-    def _row_to_relation(row: sqlite3.Row) -> RelationRecord:
+    def _row_to_relation(row: Any) -> RelationRecord:
         return RelationRecord(
             relation_id=row["relation_id"],
             graph_id=row["graph_id"],
@@ -681,7 +830,7 @@ class SqliteGraphStore:
         )
 
     @staticmethod
-    def _row_to_job(row: sqlite3.Row) -> dict[str, Any]:
+    def _row_to_job(row: Any) -> dict[str, Any]:
         return {
             "jobId": row["job_id"],
             "graphId": row["graph_id"],
@@ -695,8 +844,19 @@ class SqliteGraphStore:
         }
 
 
-def create_store(db_path: str | None = None) -> SqliteGraphStore:
+def create_store(
+    db_path: str | None = None,
+    *,
+    db_url: str | None = None,
+    backend: str | None = None,
+) -> SqlGraphStore:
     from ..config import Settings
 
-    path = db_path or Settings().resolved_db_path
-    return SqliteGraphStore(path)
+    path = db_path
+    if path is None and not db_url and not backend:
+        path = Settings().resolved_db_path
+    return SqlGraphStore(path, db_url=db_url, backend=backend)
+
+
+# 兼容既有导入名（单测 / 外部调用）；实现已覆盖三种 SQL 后端。
+SqliteGraphStore = SqlGraphStore
