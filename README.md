@@ -82,7 +82,7 @@ with GraphEngineClient("http://127.0.0.1:18010") as client:
 
 ## 核心设计
 
-- 分层：`interfaces`（五面 + Portal）→ `application.GraphEngineService`（用例）→ `domain`（稳定 ID/schema/合并规则）→ `persistence`（存储后端：**缺省 Neo4j**，`GRAPH_ENGINE_STORE_BACKEND=sqlite` 回 SQLite）+ `adapters`（semantica）。
+- 分层：`interfaces`（五面 + Portal）→ `application.GraphEngineService`（用例）→ `domain`（稳定 ID/schema/合并规则）→ `persistence`（存储后端：**缺省 Neo4j**，可切 `sqlite` / `postgresql` / `mysql`）+ `adapters`（semantica）。
 - 线缆形状单一来源：`ikc-sdk-lib==0.50.0`（`ikc_sdk.core.models.graph_engine` 引擎 DTO /
   `core.models.graph_task` Celery 载荷 / `core.{graph_schema,graph_merge,graph_constraints}` 纯规则 /
   `core.api.graph.*` G 域接口 / `core.trace` 23 位 traceId）——引擎只做「行 → 视图」映射与校验，
@@ -122,8 +122,27 @@ with GraphEngineClient("http://127.0.0.1:18010") as client:
 - 图存储后端 **Neo4j（缺省）**：`bash scripts/build_neo4j.sh` 准备 `ikc-neo4j:<版本>` 镜像（上游官方镜像不重编，
   缺省导出离线包）；`bash scripts/docker-run-neo4j.sh {start,status,logs,restart,stop}` 管理独立容器
   （`--restart unless-stopped`，宿主重启自动拉起；7474 Browser / 7687 Bolt）。
-  引擎侧连接见 `docker/.env.example` 的 `GRAPH_ENGINE_NEO4J_*`；显式 Neo4j 不可达时启动失败，
-  需回 SQLite 时显式设 `GRAPH_ENGINE_STORE_BACKEND=sqlite`
+  引擎侧连接见 `docker/.env.example` 的 `GRAPH_ENGINE_NEO4J_*`；显式 Neo4j 不可达时启动失败。
+
+### SQL 存储后端（PostgreSQL / MySQL 8 / SQLite）
+
+不依赖 Neo4j 时可把图元数据存关系数据库：
+
+```bash
+# SQLite（单机/测试）
+GRAPH_ENGINE_STORE_BACKEND=sqlite
+
+# PostgreSQL
+GRAPH_ENGINE_STORE_BACKEND=postgresql
+GRAPH_ENGINE_DB_URL='postgresql://graph:pass@127.0.0.1:5432/graph'
+
+# MySQL 8
+GRAPH_ENGINE_STORE_BACKEND=mysql
+GRAPH_ENGINE_DB_URL='mysql://graph:pass@127.0.0.1:3306/graph'
+```
+
+只设 `GRAPH_ENGINE_DB_URL` 时按 URL scheme 推断后端；两者都未设时保持缺省 Neo4j。
+SQLite 只有单写者能力，生产多副本请用 PostgreSQL / MySQL。
 
 ### 富文本正文抽取
 

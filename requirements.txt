@@ -13,6 +13,9 @@ semantica[tripletstore-oxigraph,llm-openai,explorer]==0.6.5
 fastapi>=0.115
 uvicorn[standard]>=0.30
 pydantic>=2.0
+# SQL 存储后端驱动：SQLite 走标准库；PostgreSQL / MySQL 显式声明。
+psycopg[binary]>=3.1
+pymysql>=1.1
 grpcio>=1.81
 protobuf>=5.29
 # celery[redis]：worker 的 broker/backend 是 Redis，必须带 redis extra（redis-py），
