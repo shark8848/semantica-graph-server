@@ -60,7 +60,7 @@ bash scripts/build_docker.sh --no-cache   # docker build --no-cache
 - `.dockerignore` 已排除 `.venv/`、`tests/`、`data/`、`logs/`、`docker/images/`（大镜像 tar）等，构建上下文保持精简。
 - 离线包：构建完成后自动 `docker save | gzip` → `docker/images/<tag>.tar.gz`（文件名由 tag 推导）；
   重出包用 `docker save ikc-graph-engine:0.3.6 | gzip > docker/images/ikc-graph-engine_0.3.6.tar.gz`。
-- 依赖口径：`requirements.txt` 与 `pyproject.toml` 必须同步——`ikc-sdk-lib==0.47.0`（线缆形状单一来源，
+- 依赖口径：`requirements.txt` 与 `pyproject.toml` 必须同步——`ikc-sdk-lib==0.50.0`（线缆形状单一来源，
   缺则容器启动即 `ModuleNotFoundError: ikc_sdk`）与 `celery[redis]>=5.3`（缺 `redis-py` 时 worker 启动即崩、
   异步作业永久 `pending`）。开发 venv 里"碰巧已装"的包不会进镜像，镜像实测见 `docs/本地Docker部署手册.md`。
 

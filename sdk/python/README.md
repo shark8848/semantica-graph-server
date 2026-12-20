@@ -1,7 +1,7 @@
 # semantica-graph-sdk
 
 Semantica Graph Engine **独立承载服务**（图引擎作为独立进程/容器对外提供）的应用集成 SDK。**v0.1.5**，
-依赖 `httpx`（传输）与 `ikc-sdk-lib==0.47.0`（图谱资产与 Graph 引擎面契约的形状单一来源：
+依赖 `httpx`（传输）与 `ikc-sdk-lib==0.50.0`（图谱资产与 Graph 引擎面契约的形状单一来源：
 `EntityView`/`RelationView`/`GraphPageResult`/`GraphEngineJobView` 等），与主包 `graph-engine`
 （服务端）解耦、不 import 服务端模块。
 

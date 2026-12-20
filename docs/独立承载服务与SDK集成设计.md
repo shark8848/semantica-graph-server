@@ -3,7 +3,7 @@
 > 版本：1.1.0（文档版本；SDK 包版本 0.1.5）
 > 状态：已实现并自测通过（`sdk/python`，`pytest` 58 passed，含跨仓模型绑定契约测试）
 > 发布形态：SDK 位于本仓库 `sdk/python/`，独立打包（dist 名 `semantica-graph-sdk`，import 名
-> `semantica_graph_sdk`，依赖 `httpx` + `ikc-sdk-lib==0.47.0`——图谱资产与 Graph 引擎面契约的形状单一来源），
+> `semantica_graph_sdk`，依赖 `httpx` + `ikc-sdk-lib==0.50.0`——图谱资产与 Graph 引擎面契约的形状单一来源），
 > 与主包 `graph-engine`（服务端）解耦，可按需独立发版。
 > 适用范围：面向外部应用的集成客户端 SDK；图引擎作为**独立承载服务**（独立进程/容器）运行——
 > 本地 `graph-engine serve http`（默认 HTTP 18010）或 Docker 单镜像栈（HAProxy 入口 18180）。
@@ -30,7 +30,7 @@ RDF/SPARQL 视图、语义检索、异步任务（jobs）。应用侧直接调 H
 | 维度 | 约定 |
 | --- | --- |
 | 写范围 | 本轮同时完成 Graph 引擎面共享契约归位：纯 DTO / schema / merge / constraints / Celery 载荷进入 `ikc-sdk-lib`，本仓保留 application、抽取、存储、五面协议与 worker 装配 |
-| 依赖 | `httpx`（传输）+ `ikc-sdk-lib==0.47.0`（DTO 与 Celery 载荷形状单一来源，其自身依赖 pydantic）；不引入 fastapi/typer，不 import 服务端内部模块 |
+| 依赖 | `httpx`（传输）+ `ikc-sdk-lib==0.50.0`（DTO 与 Celery 载荷形状单一来源，其自身依赖 pydantic）；不引入 fastapi/typer，不 import 服务端内部模块 |
 | 命名 | dist 名 `semantica-graph-sdk`，import 名 `semantica_graph_sdk`，与服务端包 `graph_engine` 区分 |
 | 耦合面 | 仅 HTTP 协议：路径 `/api/v1/graph/*`、统一响应壳（`{traceId,errCode,errMsg,data}`）、
   错误码（`0 / 200001 / 200404 / 200409 / 200500`）、Header 约定（`X-Trace-Id`） |
