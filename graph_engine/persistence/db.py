@@ -143,7 +143,8 @@ def create_connection(
             database=parts.path.lstrip("/") or None,
             charset="utf8mb4",
             cursorclass=DictCursor,
-            autocommit=False,
+            # 每次读后不残留事务快照：GET job 轮询需立即看到 worker 提交的终态。
+            autocommit=True,
         )
         return Connection(connection, "mysql")
 
